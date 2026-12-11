@@ -17,6 +17,8 @@
 @import <CoreData/CoreData.j>
 
 @import "../ODataKit/ODataValue.j"
+@import "../ODataKit/ODataPropertyMapper.j"
+@import "../ODataKit/ODataPredicateTranslator.j"
 
 @implementation ODataValueTest : OJTestCase
 {
@@ -251,10 +253,7 @@
 
 #pragma mark - Through the translator
 
-/* later_: ODataPredicateTranslator and ODataPropertyMapper are not
-   translated yet (ODataPredicateTranslator.j, ODataPropertyMapper.j, to
-   be imported here). */
-- (void)later_testPredicateLiteralsFollowTheComparedAttribute
+- (void)testPredicateLiteralsFollowTheComparedAttribute
 {
     var entity = [[CPEntityDescription alloc] init];
 

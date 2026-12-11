@@ -724,6 +724,7 @@ var OISServiceRoot = function()
     [self save];
 
     // Product sorts before Supplier, so only the Product side is written.
+    [self assert:[2] equals:[_transport batches]];
     [self assertHit:@"product-suppliers-ref-add.json"];
     [self assertHit:@"product-suppliers-ref-remove.json"];
 }
@@ -737,22 +738,22 @@ var OISServiceRoot = function()
     [self assertHit:@"product-edit-link-patch.json"];
 }
 
-/* PORT: no $batch yet, so a save's requests go one at a time, as ODataKit
-   sends them to a service without it. */
-- (void)testASaveOfSeveralRequestsSendsEach
+/* --- atomic saves ------------------------------------------------------ */
+
+- (void)testSaveOfSeveralRequestsIsOneChangeSet
 {
     var products = [self filteredProducts];
 
     [products[0] setValue:[CPDecimalNumber decimalNumberWithString:@"23"] forKey:@"unitPrice"];
     [products[1] setValue:[CPDecimalNumber decimalNumberWithString:@"26"] forKey:@"unitPrice"];
     [self save];
-    [self assert:[] equals:[_transport batches]];
+    [self assert:[2] equals:[_transport batches]];
     [self assertHit:@"product-patch.json"];
     [self assertHit:@"product-6-patch.json"];
     [self assertFalse:[_context hasChanges]];
 }
 
-- (void)testAFailedRequestFailsTheSave
+- (void)testFailedChangeSetFailsTheSave
 {
     var products = [self filteredProducts];
 
@@ -761,7 +762,22 @@ var OISServiceRoot = function()
     [products[1] setValue:[CPDecimalNumber decimalNumberWithString:@"99"] forKey:@"unitPrice"];
 
     [self assertNotNull:[self trySave]];
+    [self assert:[2] equals:[_transport batches]];
     [self assertTrue:[_context hasChanges] message:@"what was not saved is still to save"];
+}
+
+- (void)testServiceWithoutBatchGetsRequestsOneAtATime
+{
+    [_transport setRefusesBatches:YES];
+
+    var products = [self filteredProducts];
+
+    [products[0] setValue:[CPDecimalNumber decimalNumberWithString:@"23"] forKey:@"unitPrice"];
+    [products[1] setValue:[CPDecimalNumber decimalNumberWithString:@"26"] forKey:@"unitPrice"];
+    [self save];
+    [self assert:[] equals:[_transport batches]];
+    [self assertHit:@"product-patch.json"];
+    [self assertHit:@"product-6-patch.json"];
 }
 
 /* PORT: the store's own PATCH, refused with 412: a save conflict, as a
@@ -805,9 +821,5 @@ var OISServiceRoot = function()
     [self assert:CPPersistentStoreSaveConflictsError equals:[answer code] message:[answer description]];
     [self assertTrue:[[[answer userInfo] objectForKey:@"conflictList"] count] === 1];
 }
-
-/* LATER: $batch - testSaveOfSeveralRequestsIsOneChangeSet,
-   testFailedChangeSetFailsTheSave, testServiceWithoutBatchGetsRequestsOneAtATime
-   (ODataKit's Tests/ODataSnapshotStoreTests.m). */
 
 @end

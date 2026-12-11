@@ -10,6 +10,7 @@
 @import "ODataError.j"
 @import "ODataValue.j"
 @import "ODataTransport.j"
+@import "ODataBatch.j"
 @import "ODataConfiguration.j"
 @import "ODataClient.j"
 @import "ODataResourceIdentifier.j"

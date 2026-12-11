@@ -6,7 +6,8 @@ translated into Objective-J, as a store of
 
 A fetch request becomes `$filter`, `$orderby`, `$top`, `$skip`, `$select`
 and `$expand`; a save becomes POST, PATCH, DELETE and `$ref` requests, with
-ETags sent as `If-Match` and a 412 reported as a save conflict. The
+ETags sent as `If-Match` and a 412 reported as a save conflict; a save of
+several requests is one `$batch` change set, atomic at the service. The
 service's `$metadata` says what the model leaves unsaid.
 
 ## Using it
@@ -61,7 +62,7 @@ The tests run against ODataKit's recorded requests and responses
 See [docs/DESIGN.md](docs/DESIGN.md). In short: the store (fetch, faults,
 relationships, save, conflicts), the client and transport, the schema
 reader, values, the property mapper, the predicate translator and the query
-builder. Not yet: `$batch`, the service side, model generation from a
+builder; a save is one `$batch` change set. Not yet: the service side, model generation from a
 schema, streams, change tracking, persistent history, capabilities,
 grouping and aggregation in the store.
 

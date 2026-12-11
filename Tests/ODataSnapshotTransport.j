@@ -25,14 +25,14 @@
 // the exchange; -deliver finishes every queued exchange, those started
 // meanwhile too, and says how many. -setDeliversAtOnce:YES is ODataKit's
 // behaviour: finished from inside -startExchange:.
-//
-// LATER: $batch - batches, refusesBatches and -sendBatch:returningResponse:
-// (a POST to $batch is answered as any request with no snapshot).
+// A $batch is answered when it is started, as any request, and kept back
+// with the rest.
 
 @import <Foundation/Foundation.j>
 
 @import "../ODataKit/ODataClient.j"
 @import "../ODataKit/ODataError.j"
+@import "../ODataKit/ODataBatch.j"
 
 // ODataKit's snapshots, from the repository's root, where the tests run.
 ODataSnapshotDirectory = function()
@@ -181,7 +181,30 @@ var OISResponse = function(/* CPURL */ url, /* int */ status, /* CPDictionary */
     return [[ODataURLResponse alloc] initWithURL:url statusCode:status HTTPVersion:@"HTTP/1.1" headerFields:headers];
 };
 
-// LATER: $batch - OISAppendText(), OISAppendMessage().
+// PORT: no OISAppendText(): a body is a string. The message is returned,
+// where ODataKit appends it to its data. The reason phrase is ODataBatch.j's
+// (CAPPUCCINO: CPHTTPURLResponse has no +localizedStringForStatusCode:).
+var OISAppendMessage = function(/* int */ status, /* CPDictionary */ headers, /* CPString */ body, /* CPString */ contentID)
+{
+    var out = @"Content-Type: application/http\r\nContent-Transfer-Encoding: binary\r\n";
+
+    if (contentID)
+        out += @"Content-ID: " + contentID + @"\r\n";
+
+    out += @"\r\nHTTP/1.1 " + status + @" " + ODataHTTPReasonPhrase(status) + @"\r\n";
+
+    var names = headers ? [headers allKeys] : [];
+
+    for (var i = 0; i < names.length; i++)
+        out += names[i] + @": " + [headers objectForKey:names[i]] + @"\r\n";
+
+    out += @"\r\n";
+
+    if ([body length])
+        out += body;
+
+    return out + @"\r\n";
+};
 
 // A snapshot's media type: its Content-Type header, or what its body is.
 var OISSnapshotMediaType = function(/* Object */ resp)
@@ -231,7 +254,6 @@ var OISAccepts = function(/* CPString */ accept, /* CPString */ type)
     CPURL    _serviceRoot    @accessors(property=serviceRoot);
     CPArray  _snapshotNames  @accessors(readonly, getter=snapshotNames);
     // Answer $batch with 404, as a service without it does.
-    // LATER: $batch - kept, and read by nothing.
     BOOL     _refusesBatches @accessors(property=refusesBatches);
     // What the service is like now. A snapshot with a "state" answers only
     // while the transport is in that state, and before any without one: the
@@ -337,15 +359,109 @@ var OISAccepts = function(/* CPString */ accept, /* CPString */ type)
     return _hits.slice();
 }
 
-// $batch, as a service implements it: one entry per batch, the number of
-// requests in it.
-// LATER: $batch - always empty.
+// $batch, as a service implements it: each request of the change set is
+// answered from the snapshots, and the change set fails whole if any of
+// them does. One entry per batch: the number of requests in it.
 - (CPArray)batches
 {
     return _batches.slice();
 }
 
-// LATER: $batch - -sendBatch:returningResponse:
+// POST $batch: every request of the change set answered from the
+// snapshots, in order. A failure answers for the whole change set, alone
+// (Part 1 section 11.7.7.5).
+- (CPString)sendBatch:(CPURLRequest)request returningResponse:(@ref)response
+{
+    var multipart = @{ @"Content-Type": @"multipart/mixed; boundary=" + @"batchresponse_1", @"OData-Version": @"4.0" };
+
+    if (_refusesBatches)
+    {
+        if (response)
+            @deref(response) = OISResponse([request URL], 404, @{ @"Content-Type": @"application/json" });
+
+        return @"{\"error\":{\"code\":\"\",\"message\":\"Resource not found for the segment '$batch'.\"}}";
+    }
+
+    var boundary = ODataMultipartBoundary([request valueForHTTPHeaderField:@"Content-Type"] || @""),
+        parts = boundary ? ODataBatchParts([request HTTPBody] || @"", boundary) : nil,
+        accept = [request valueForHTTPHeaderField:@"Accept"];
+
+    if (!parts || !accept || accept.indexOf(@"multipart/mixed") !== 0)
+    {
+        _refusals.push(@"$batch that is not a multipart request asking for a multipart response");
+
+        if (response)
+            @deref(response) = OISResponse([request URL], 400, @{});
+
+        return @"";
+    }
+
+    _batches.push(parts.length);
+
+    var changeSet = @"",
+        failure = nil;
+
+    for (var i = 0; i < parts.length; i++)
+    {
+        var part = parts[i],
+            url = [CPURL URLWithString:[part URLString] || @""],
+            inner = [[url scheme] length] ? [CPURLRequest requestWithURL:url] : nil,
+            status = 0,
+            headers = @{},
+            body = nil;
+
+        if (!inner)
+        {
+            // TripPin: "a base URI was not specified for the batch reader".
+            status = 500;
+            body = @"{\"error\":{\"code\":\"\",\"message\":\"relative URI in a batch\"}}";
+            _refusals.push(@"relative URI in a batch: " + [part URLString]);
+        }
+        else
+        {
+            [inner setHTTPMethod:[part method]];
+            [inner setHTTPBody:[[part body] length] ? [part body] : nil];
+
+            var names = [[part headers] allKeys];
+
+            for (var n = 0; n < names.length; n++)
+                [inner setValue:[[part headers] objectForKey:names[n]] forHTTPHeaderField:names[n]];
+
+            var innerResponse = nil,
+                error = nil;
+
+            body = [self sendRequest:inner returningResponse:@ref(innerResponse) error:@ref(error)];
+
+            if (body == nil)
+            {
+                status = 404;
+                body = JSON.stringify({ "error": { "code": @"", "message": [error localizedDescription] || @"" } });
+            }
+            else
+            {
+                status = [innerResponse statusCode];
+                headers = [innerResponse allHeaderFields];
+            }
+        }
+
+        if (status >= 400)
+        {
+            failure = @"--batchresponse_1\r\n" + OISAppendMessage(status, headers, body, [part contentID]) + @"--batchresponse_1--\r\n";
+            break;
+        }
+
+        changeSet += @"--changesetresponse_1\r\n" + OISAppendMessage(status, headers, body, [part contentID]);
+    }
+
+    if (response)
+        @deref(response) = OISResponse([request URL], 200, multipart);
+
+    if (failure)
+        return failure;
+
+    return @"--batchresponse_1\r\nContent-Type: multipart/mixed; boundary=changesetresponse_1\r\n\r\n" +
+           changeSet + @"--changesetresponse_1--\r\n--batchresponse_1--\r\n";
+}
 
 // Requests answered with an error a real service would send: missing
 // version headers, a body that is not JSON, an Accept it cannot meet.
@@ -535,7 +651,9 @@ var OISAccepts = function(/* CPString */ accept, /* CPString */ type)
 // is no snapshot for the request.
 - (CPString)sendRequest:(CPURLRequest)request returningResponse:(@ref)response error:(@ref)error
 {
-    // LATER: $batch - a POST to $batch goes to -sendBatch:returningResponse:.
+    if ([request HTTPMethod] === @"POST" && OISRelativePath([request URL], _serviceRoot) === @"$batch")
+        return [self sendBatch:request returningResponse:response];
+
     var hit = nil,
         state = _state;
 

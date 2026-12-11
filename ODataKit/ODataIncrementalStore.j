@@ -200,6 +200,11 @@ function OISIsPending(value)
     return value != nil && value.isa !== undefined && [value isKindOfClass:[OISPendingPath class]];
 }
 
+function OISRefused(value)
+{
+    return value === NO;
+}
+
 function OISIsObject(json)
 {
     return json !== null && json !== undefined && typeof json === "object" && !Array.isArray(json);
@@ -226,6 +231,7 @@ function OISIsObject(json)
     CPArray             _answers;     /* fetches prepared: {request, signature, offset, objectIDs | count | rows} */
     CDValueMap          _assigned;    /* temporary ID -> the permanent ID its POST gave */
     BOOL                _savePrepared;
+    BOOL                _batchRefused;
 }
 
 + (CPString)storeType
@@ -354,7 +360,8 @@ function OISIsObject(json)
     /* A 4.0 service rejects 4.01 syntax (Northwind and TripPin answer `in`
        with 400 and 500), so requests are written in the version it speaks. */
     [configuration setVersion:[configuration versionForService:[_schema version]]];
-    // LATER: $batch - JSONBatch, and Repeatability.Supported (the re-send is not translated).
+    [configuration setJSONBatch:[configuration JSONBatchAllowed] && [[configuration version] isEqualToString:@"4.01"]];
+    // LATER: Repeatability.Supported (the re-send is not translated).
     [_builder setVersion:[configuration version]];
 
     var model = [[self persistentStoreCoordinator] managedObjectModel];
@@ -1388,14 +1395,11 @@ function OISIsObject(json)
         operations.push(operation);
     }
 
-    // LATER: $batch (a save of two or more requests as one change set).
-    var at = 0;
-
-    var next = function(failure)
+    [self _sendOperations:operations then:function(failure, failed)
     {
         if (failure != nil)
         {
-            [self _saveConflictFor:failure operation:operations[at - 1] save:save then:function(conflict)
+            [self _saveConflictFor:failure operation:failed save:save then:function(conflict)
             {
                 handler(conflict || failure);
             }];
@@ -1403,22 +1407,15 @@ function OISIsObject(json)
             return;
         }
 
-        if (at >= operations.length)
+        for (var each = 0; each < inserted.length; each++)
+            [_deferred removeObjectForKey:[inserted[each] objectID]];
+
+        [self _readBack:referenced then:function()
         {
-            for (var each = 0; each < inserted.length; each++)
-                [_deferred removeObjectForKey:[inserted[each] objectID]];
-
-            return [self _readBack:referenced then:function()
-            {
-                _savePrepared = YES;
-                handler(nil);
-            }];
-        }
-
-        operations[at++].send(next);
-    };
-
-    next(nil);
+            _savePrepared = YES;
+            handler(nil);
+        }];
+    }];
 }
 
 /* What the context asks once the save is prepared: it has been made. */
@@ -1562,6 +1559,8 @@ function OISIsObject(json)
 {
     return {
         objectID: objectID,
+        make: make,     /* for a change set: the request, */
+        done: done,     /* and what to do with its response */
         send: function(next)
         {
             var error = nil,
@@ -1591,7 +1590,7 @@ function OISIsObject(json)
         temporaryID = [object objectID],
         url = [CPURL URLWithString:[[[_client configuration] serviceRoot] absoluteString] + [_mapper entitySetForEntity:entity]];
 
-    return [self _operation:function(error)
+    var operation = [self _operation:function(error)
     {
         return [_client requestWithMethod:@"POST" URL:url body:[self _resolved:[write body]] etag:nil error:error];
     } done:function(response, next)
@@ -1612,10 +1611,154 @@ function OISIsObject(json)
             next(nil);
         }];
     } objectID:temporaryID];
+
+    /* not in a change set: the next POST may need this one's key */
+    operation.alone = YES;
+
+    return operation;
 }
 
 /* Port only: an inserted object's deferred relationships, written when
    its turn comes (ODataKit: OISWriteDeferred, in -executeSave:error:). */
+/* Each in turn: handler(failure, the operation that failed). */
+- (void)_sendEach:(CPArray)operations then:(Function)handler
+{
+    var at = 0;
+
+    var next = function(failure)
+    {
+        if (failure != nil)
+            return handler(failure, operations[at - 1]);
+
+        if (at >= operations.length)
+            return handler(nil, nil);
+
+        operations[at++].send(next);
+    };
+
+    next(nil);
+}
+
+/* A save of two or more requests is one $batch change set, so it takes
+   effect whole or not at all (Part 1 section 11.7.4). $batch is required
+   only of Advanced services: one that answers the batch request itself
+   with 400, 404, 405, 415 or 501 has run none of it, and gets the requests
+   one at a time from then on. Any other failure fails the save: TripPin,
+   for one, can apply part of a batch and then answer 500.
+   (Port only: handler(failure, the operation that failed).  The POSTs,
+   which ODataKit sends from -obtainPermanentIDsForObjects:error:, and
+   what waited for them, go first and one at a time, as there: each needs
+   the key the one before it was given.) */
+- (void)_sendOperations:(CPArray)operations then:(Function)handler
+{
+    var alone = [],
+        together = [];
+
+    for (var index = 0; index < operations.length; index++)
+        (operations[index].make != nil && !operations[index].alone ? together : alone).push(operations[index]);
+
+    [self _sendEach:alone then:function(failure, failed)
+    {
+        if (failure != nil)
+            return handler(failure, failed);
+
+        [self _sendTogether:together then:handler];
+    }];
+}
+
+- (void)_sendTogether:(CPArray)operations then:(Function)handler
+{
+    if (!operations.length)
+        return handler(nil, nil);
+
+    var configuration = [_client configuration],
+        batchSupport = [_schema capability:@"Capabilities.BatchSupport" forEntitySet:nil],
+        supported = (batchSupport != nil && batchSupport.isa && [batchSupport isKindOfClass:[CPDictionary class]]) ? [batchSupport objectForKey:@"Supported"] : nil,
+        batchable = !OISRefused([_schema capability:@"Capabilities.BatchSupported" forEntitySet:nil]) && !OISRefused(supported);
+
+    if (!(operations.length > 1 && [configuration batchSaves] && !_batchRefused && batchable))
+        return [self _sendEach:operations then:handler];
+
+    var requests = [];
+
+    for (var index = 0; index < operations.length; index++)
+    {
+        var error = nil,
+            request = operations[index].make(@ref(error));
+
+        if (request == nil)
+            return handler(error, operations[index]);
+
+        requests.push(request);
+    }
+
+    [_client sendChangeSet:requests target:[OISCallback callbackWithFunction:function(exchange)
+    {
+        var responses = [exchange responses],
+            batchError = [exchange error];
+
+        if (batchError == nil && responses != nil)
+        {
+            /* what each answer means, in turn */
+            var at = 0;
+
+            var next = function(failure)
+            {
+                if (failure != nil)
+                    return handler(failure, operations[at - 1]);
+
+                if (at >= operations.length)
+                    return handler(nil, nil);
+
+                var operation = operations[at],
+                    response = responses[at];
+
+                at++;
+
+                if (operation.done != nil)
+                    operation.done(response, next);
+                else
+                    next(nil);
+            };
+
+            return next(nil);
+        }
+
+        if (batchError == nil)
+            batchError = OISError(ODataIncrementalStoreErrorDecoding, @"The service did not answer");
+
+        var failedURL = [[batchError userInfo] objectForKey:CPURLErrorFailingURLErrorKey],
+            failedText = (failedURL != nil && failedURL.isa && [failedURL respondsToSelector:@selector(absoluteString)]) ? [failedURL absoluteString] : failedURL,
+            status = [[[batchError userInfo] objectForKey:ODataErrorHTTPStatusKey] intValue] || 0,
+            path = (failedText || @"").split("?")[0],
+            refused = path.endsWith("$batch") && (status === 400 || status === 404 || status === 405 || status === 415 || status === 501);
+
+        if (!refused)
+        {
+            /* In a $batch the failed part is named. */
+            var failed = nil;
+
+            for (var each = 0; each < requests.length; each++)
+                if (failedText != nil && [[requests[each] URL] absoluteString] === failedText)
+                    failed = operations[each];
+
+            return handler(batchError, failed);
+        }
+
+        /* Refused as JSON: multipart, which every service with $batch
+           reads, from then on. */
+        if ([configuration JSONBatch])
+        {
+            [configuration setJSONBatch:NO];
+
+            return [self _sendTogether:operations then:handler];
+        }
+
+        _batchRefused = YES;
+        [self _sendEach:operations then:handler];
+    }] action:@selector(exchangeDidFinish:)];
+}
+
 /* A $ref request changes the entity, and may change its ETag, without
    returning it; read it back so the next write does not send a stale one.
    (Port only: one after another, then next().) */

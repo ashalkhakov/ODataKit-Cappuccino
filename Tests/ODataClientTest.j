@@ -13,6 +13,7 @@
 
 @import "../ODataKit/ODataClient.j"
 @import "../ODataKit/ODataError.j"
+@import "../ODataKit/ODataBatch.j"
 @import "ODataSnapshotTransport.j"
 
 @implementation ODataClientTest : OJTestCase
@@ -266,6 +267,258 @@
     [self assert:2 equals:[_transport hits].length];
 }
 
+// MARK: - Change sets
+
+// Two PATCHes the service has recorded: product-patch and product-6-patch.
+- (CPArray)twoPatches
+{
+    return [[_client requestWithMethod:@"PATCH" URL:[self URL:@"Products(4)"] body:{ "UnitPrice": "23" } etag:@"W/\"1\"" error:nil],
+            [_client requestWithMethod:@"PATCH" URL:[self URL:@"Products(6)"] body:{ "UnitPrice": "26" } etag:@"W/\"1\"" error:nil]];
+}
+
+- (void)testAChangeSetOfTwoRequestsIsOneBatch
+{
+    var requests = [self twoPatches],
+        exchange = [_client sendChangeSet:requests target:self action:@selector(exchangeDidFinish:)];
+
+    // One POST to $batch, multipart, with the configuration's headers.
+    var batch = [exchange request],
+        type = [batch valueForHTTPHeaderField:@"Content-Type"];
+
+    [self assert:@"POST" equals:[batch HTTPMethod]];
+    [self assert:@"https://odata.test/V4/Northwind.svc/$batch" equals:[[batch URL] absoluteString]];
+    [self assertTrue:type.indexOf(@"multipart/mixed; boundary=batch_") === 0 message:type];
+    [self assert:@"multipart/mixed" equals:[batch valueForHTTPHeaderField:@"Accept"]];
+    [self assert:@"4.01" equals:[batch valueForHTTPHeaderField:@"OData-MaxVersion"]];
+
+    var sent = ODataBatchParts([batch HTTPBody], ODataMultipartBoundary(type));
+
+    [self assert:2 equals:sent.length];
+    [self assert:@"PATCH" equals:[sent[0] method]];
+    [self assert:@"https://odata.test/V4/Northwind.svc/Products(6)" equals:[sent[1] URLString]];
+    [self assert:@"2" equals:[sent[1] contentID]];
+    [self assert:@"W/\"1\"" equals:[sent[1] valueForHeader:@"if-match"]];
+    [self assert:@"{\"UnitPrice\":\"26\"}" equals:[sent[1] body]];
+
+    // Nothing has come back when the change set has only been sent, and
+    // the exchange's context is its caller's.
+    [exchange setContext:@"mine"];
+    [self assertFalse:[exchange isFinished]];
+    [self assert:0 equals:_finished.length];
+    [self assertNull:[exchange responses]];
+
+    [self assert:1 equals:[_transport deliver]];
+
+    [self assertTrue:[exchange isFinished]];
+    [self assert:1 equals:_finished.length];
+    [self assertTrue:_finished[0] === exchange];
+    [self assert:@"mine" equals:[exchange context]];
+    [self assertNull:[exchange error] message:[[exchange error] localizedDescription]];
+    [self assert:[2] equals:[_transport batches]];
+    [self assert:[@"product-patch.json", @"product-6-patch.json"] equals:[_transport hits]];
+    [self assert:[] equals:[_transport refusals]];
+
+    // One response a request, in order.
+    var responses = [exchange responses];
+
+    [self assert:2 equals:responses.length];
+    [self assert:204 equals:[responses[0] status]];
+    [self assert:@"W/\"2\"" equals:[responses[0] etag]];
+    [self assert:@"" equals:[responses[0] data]];
+    [self assert:@"https://odata.test/V4/Northwind.svc/Products(4)" equals:[[responses[0] URL] absoluteString]];
+    [self assert:204 equals:[responses[1] status]];
+    [self assert:@"4.0" equals:[responses[1] valueForHeader:@"odata-version"]];
+    [self assert:@"https://odata.test/V4/Northwind.svc/Products(6)" equals:[[responses[1] URL] absoluteString]];
+    // What came over the wire is there to be read all the same.
+    [self assert:200 equals:[[exchange URLResponse] statusCode]];
+    [self assertTrue:[exchange data].indexOf(@"--batchresponse_1") === 0];
+}
+
+- (void)testAChangeSetIsAnsweredWhileSendingByATransportThatDeliversAtOnce
+{
+    [_transport setDeliversAtOnce:YES];
+
+    var exchange = [_client sendChangeSet:[self twoPatches] target:self action:@selector(exchangeDidFinish:)];
+
+    [self assertTrue:[exchange isFinished]];
+    [self assert:1 equals:_finished.length];
+    [self assert:2 equals:[exchange responses].length];
+    [self assert:0 equals:[_transport deliver]];
+}
+
+- (void)testAChangeSetWithARequestTheServiceHasNotFailsWhole
+{
+    // No service would accept the second: there is no snapshot for it.
+    var requests = [[self twoPatches][0],
+                    [_client requestWithMethod:@"PATCH" URL:[self URL:@"Products(6)"] body:{ "UnitPrice": "99" } etag:@"W/\"1\"" error:nil]],
+        exchange = [_client sendChangeSet:requests target:self action:@selector(exchangeDidFinish:)];
+
+    [_transport deliver];
+
+    var error = [exchange error];
+
+    [self assert:1 equals:_finished.length];
+    [self assert:[2] equals:[_transport batches]];
+    [self assertNull:[exchange responses]];
+    [self assertNull:[exchange response]];
+    // The error is the failed request's, not the batch's.
+    [self assert:ODataIncrementalStoreErrorDomain equals:[error domain]];
+    [self assert:ODataIncrementalStoreErrorHTTP + 404 equals:[error code]];
+    [self assert:404 equals:[[error userInfo] objectForKey:ODataErrorHTTPStatusKey]];
+    [self assert:@"https://odata.test/V4/Northwind.svc/Products(6)" equals:[[[error userInfo] objectForKey:CPURLErrorFailingURLErrorKey] absoluteString]];
+    [self assertTrue:[error localizedDescription].indexOf(@"No snapshot for PATCH https://odata.test/V4/Northwind.svc/Products(6)") === 0 message:[error localizedDescription]];
+    // The $batch itself was answered.
+    [self assert:200 equals:[[exchange URLResponse] statusCode]];
+}
+
+- (void)testAStaleETagInAChangeSetIsAnOptimisticLockingError
+{
+    var requests = [[self twoPatches][1],
+                    [_client requestWithMethod:@"PATCH" URL:[self URL:@"Products(4)"] body:{ "UnitPrice": 1 } etag:@"W/\"stale\"" error:nil]],
+        exchange = [_client sendChangeSet:requests target:self action:@selector(exchangeDidFinish:)];
+
+    [_transport deliver];
+
+    [self assertNull:[exchange responses]];
+    [self assert:ODataIncrementalStoreErrorOptimisticLocking equals:[[exchange error] code]];
+    [self assert:412 equals:[[[exchange error] userInfo] objectForKey:ODataErrorHTTPStatusKey]];
+    [self assert:@"https://odata.test/V4/Northwind.svc/Products(4)" equals:[[[[exchange error] userInfo] objectForKey:CPURLErrorFailingURLErrorKey] absoluteString]];
+    [self assert:@"The ETag in the request header does not match the current ETag." equals:[[exchange error] localizedDescription]];
+}
+
+- (void)testAServiceWithoutBatchRefusesTheChangeSet
+{
+    [_transport setRefusesBatches:YES];
+
+    var exchange = [_client sendChangeSet:[self twoPatches] target:self action:@selector(exchangeDidFinish:)];
+
+    [_transport deliver];
+
+    var error = [exchange error];
+
+    [self assert:1 equals:_finished.length];
+    [self assert:[] equals:[_transport batches]];
+    [self assert:[] equals:[_transport hits]];
+    [self assertNull:[exchange responses]];
+    [self assert:ODataIncrementalStoreErrorDomain equals:[error domain]];
+    [self assert:ODataIncrementalStoreErrorHTTP + 404 equals:[error code]];
+    [self assert:404 equals:[[error userInfo] objectForKey:ODataErrorHTTPStatusKey]];
+    // The $batch's own URL: no request of the change set was tried.
+    [self assert:@"https://odata.test/V4/Northwind.svc/$batch" equals:[[[error userInfo] objectForKey:CPURLErrorFailingURLErrorKey] absoluteString]];
+    [self assert:@"Resource not found for the segment '$batch'." equals:[error localizedDescription]];
+    [self assert:404 equals:[[exchange URLResponse] statusCode]];
+}
+
+// ODataKit's snapshot transport answers multipart batches only, as a 4.0
+// service does: a JSON batch is a bad request.
+- (void)testAJSONBatchIsRefusedByAServiceThatHasOnlyMultipart
+{
+    [[_client configuration] setJSONBatch:YES];
+
+    var exchange = [_client sendChangeSet:[self twoPatches] target:self action:@selector(exchangeDidFinish:)];
+
+    [self assert:@"application/json" equals:[[exchange request] valueForHTTPHeaderField:@"Content-Type"]];
+    [self assert:@"application/json" equals:[[exchange request] valueForHTTPHeaderField:@"Accept"]];
+
+    [_transport deliver];
+
+    [self assertNull:[exchange responses]];
+    [self assert:ODataIncrementalStoreErrorHTTP + 400 equals:[[exchange error] code]];
+    [self assert:400 equals:[[[exchange error] userInfo] objectForKey:ODataErrorHTTPStatusKey]];
+    [self assert:[] equals:[_transport batches]];
+    [self assert:[@"$batch that is not a multipart request asking for a multipart response"] equals:[_transport refusals]];
+}
+
+// The JSON format, over a service of this test's own that speaks it.
+- (void)testAJSONBatchIsAnsweredInJSON
+{
+    var service = [[ODataClientTestJSONBatches alloc] init];
+
+    [_client setTransport:service];
+    [[_client configuration] setJSONBatch:YES];
+
+    var exchange = [_client sendChangeSet:[self twoPatches] target:self action:@selector(exchangeDidFinish:)],
+        sent = JSON.parse([[exchange request] HTTPBody])["requests"];
+
+    [self assert:2 equals:sent.length];
+    [self assert:@"1" equals:sent[0]["id"]];
+    [self assert:@"g1" equals:sent[1]["atomicityGroup"]];
+    [self assert:@"PATCH" equals:sent[1]["method"]];
+    [self assert:@"https://odata.test/V4/Northwind.svc/Products(6)" equals:sent[1]["url"]];
+    [self assert:@"W/\"1\"" equals:sent[1]["headers"]["if-match"]];
+    [self assert:@"26" equals:sent[1]["body"]["UnitPrice"]];
+
+    [self assertTrue:[exchange isFinished]];
+    [self assertNull:[exchange error] message:[[exchange error] localizedDescription]];
+
+    var responses = [exchange responses];
+
+    [self assert:2 equals:responses.length];
+    [self assert:200 equals:[responses[0] status]];
+    [self assert:@"application/json" equals:[responses[0] valueForHeader:@"content-type"]];
+    [self assert:1 equals:[responses[0] JSONWithError:nil]["answered"]];
+    [self assert:@"W/\"2\"" equals:[responses[0] etag]];
+    [self assert:204 equals:[responses[1] status]];
+    [self assert:@"" equals:[responses[1] data]];
+    [self assert:@"https://odata.test/V4/Northwind.svc/Products(6)" equals:[[responses[1] URL] absoluteString]];
+
+    // One request fails: the others are 424, and the error is the one's.
+    [service setFails:2];
+    exchange = [_client sendChangeSet:[self twoPatches] target:self action:@selector(exchangeDidFinish:)];
+
+    [self assertNull:[exchange responses]];
+    [self assert:ODataIncrementalStoreErrorHTTP + 409 equals:[[exchange error] code]];
+    [self assert:@"Taken." equals:[[exchange error] localizedDescription]];
+    [self assert:@"https://odata.test/V4/Northwind.svc/Products(6)" equals:[[[[exchange error] userInfo] objectForKey:CPURLErrorFailingURLErrorKey] absoluteString]];
+
+    // An answer that is no batch response at all.
+    [service setFails:-1];
+    exchange = [_client sendChangeSet:[self twoPatches] target:self action:@selector(exchangeDidFinish:)];
+
+    [self assertNull:[exchange responses]];
+    [self assert:ODataIncrementalStoreErrorDecoding equals:[[exchange error] code]];
+    [self assert:@"The $batch response is not a JSON batch response" equals:[[exchange error] localizedDescription]];
+}
+
+// Part 1 section 11.6: a change set the service accepted to answer later
+// is answered at its status monitor, as application/http.
+- (void)testAStatusMonitorsAnswerIsUnwrapped
+{
+    var monitor = [[OISStatusMonitor alloc] init],
+        request = [CPURLRequest requestWithURL:[self productURL]],
+        first = [[ODataExchange alloc] initWithRequest:request target:nil action:nil],
+        caller = [[ODataExchange alloc] initWithRequest:request target:self action:@selector(exchangeDidFinish:)],
+        wire = [[ODataExchange alloc] initWithRequest:request target:nil action:nil],
+        answered = nil;
+
+    [first setContext:caller];
+    [monitor setExchange:first];
+    [monitor setURL:[self URL:@"$async/1"]];
+    [monitor setDeadline:[CPDate dateWithTimeIntervalSinceNow:60]];
+    [monitor setFinish:function(answer) { answered = answer; }];
+
+    [wire setContext:monitor];
+    [wire setURLResponse:[[ODataURLResponse alloc] initWithURL:[monitor URL] statusCode:200 HTTPVersion:@"HTTP/1.1"
+                                                  headerFields:@{ @"Content-Type": @"application/http", @"AsyncResult": @"201" }]];
+    [wire setData:ODataHTTPResponseMessage(201, @{ @"ETag": @"W/\"7\"", @"Content-Type": @"application/json" }, @"{\"ProductID\":4}")];
+
+    [_client monitorDidAnswer:wire];
+
+    [self assertTrue:[answered context] === caller];
+    [self assert:201 equals:[[answered URLResponse] statusCode]];
+    [self assert:@"W/\"7\"" equals:[[[answered URLResponse] allHeaderFields] objectForKey:@"ETag"]];
+    [self assert:[[self productURL] absoluteString] equals:[[[answered URLResponse] URL] absoluteString]];
+    [self assert:@"{\"ProductID\":4}" equals:[answered data]];
+
+    // Anything else stands as it is.
+    [wire setURLResponse:[[ODataURLResponse alloc] initWithURL:[monitor URL] statusCode:200 HTTPVersion:@"HTTP/1.1"
+                                                  headerFields:@{ @"Content-Type": @"application/json" }]];
+    [wire setData:@"{\"ProductID\":5}"];
+    [_client monitorDidAnswer:wire];
+    [self assert:200 equals:[[answered URLResponse] statusCode]];
+    [self assert:@"{\"ProductID\":5}" equals:[answered data]];
+}
+
 - (void)testSigningAndVersions
 {
     var root = [CPURL URLWithString:@"https://odata.test/V4/Northwind.svc/"],
@@ -316,6 +569,43 @@
 - (void)secondDidFinish:(ODataExchange)exchange
 {
     _last = exchange;
+}
+
+@end
+
+// A service that answers a JSON batch (JSON Format section 19) in JSON,
+// before -startExchange: returns: 200 with a body and an ETag to the
+// first request, 204 to the others. fails is the id of a request it
+// refuses (409, and 424 for the rest), or -1 for an answer that is no
+// batch response.
+@implementation ODataClientTestJSONBatches : CPObject
+{
+    int _fails @accessors(property=fails);
+}
+
+- (void)startExchange:(ODataExchange)exchange
+{
+    var requests = JSON.parse([[exchange request] HTTPBody])["requests"],
+        responses = [];
+
+    for (var i = 0; i < requests.length; i++)
+    {
+        var id = requests[i]["id"];
+
+        if (_fails > 0)
+            responses.push(id === String(_fails)
+                ? { "id": id, "status": 409, "headers": { "content-type": "application/json" }, "body": { "error": { "code": "Taken", "message": "Taken." } } }
+                : { "id": id, "status": 424 });
+        else if (i === 0)
+            responses.push({ "id": id, "status": 200, "headers": { "ETag": "W/\"2\"" }, "body": { "answered": 1 } });
+        else
+            responses.push({ "id": id, "status": 204 });
+    }
+
+    [exchange setData:JSON.stringify(_fails < 0 ? { "value": [] } : { "responses": responses })];
+    [exchange setURLResponse:[[ODataURLResponse alloc] initWithURL:[[exchange request] URL] statusCode:200 HTTPVersion:@"HTTP/1.1"
+                                                      headerFields:@{ @"Content-Type": @"application/json", @"OData-Version": @"4.01" }]];
+    [exchange finish];
 }
 
 @end

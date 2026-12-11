@@ -24,7 +24,7 @@
 @import "ODataTransport.j"
 @import "ODataError.j"
 @import "ODataValue.j"
-// LATER: $batch - ODataBatch.j.
+@import "ODataBatch.j"
 
 // LATER: not translated, it waits - OISWaiter, the target of the
 // synchronous methods.
@@ -197,6 +197,11 @@ var OISURLWithoutCastExpansions = function(/* CPURL */ url)
     // A service refused $expand's type casts: left out from then on.
     // LATER: not translated, it waits - set and read by -sendRequest:error:.
     BOOL               _castExpansionsRefused;
+    // PORT: the requests of each change set on its way, by its exchange's
+    // UID. ODataKit keeps them in the exchange's context, which is safe
+    // there because its caller waits; here the caller has the exchange
+    // back before the answer comes, and its context is the caller's to set.
+    Object             _changeSets;
 }
 
 - (id)initWithConfiguration:(ODataConfiguration)configuration
@@ -205,6 +210,7 @@ var OISURLWithoutCastExpansions = function(/* CPURL */ url)
     {
         _configuration = configuration;
         _castExpansionsRefused = NO;
+        _changeSets = {};
     }
 
     return self;
@@ -382,21 +388,31 @@ var OISURLWithoutCastExpansions = function(/* CPURL */ url)
 
         var caller = [[monitor exchange] context];
 
+        // PORT: a change set's requests are not waited for any more.
+        delete _changeSets[[caller UID]];
         [caller setError:OISError(ODataIncrementalStoreErrorTransport, @"The service had not answered at " + [[monitor URL] absoluteString] + @" in time")];
         [caller finish];
 
         return;
     }
 
-    // LATER: $batch - the answer as application/http (ODataHTTPMessage()),
-    // unwrapped into its own status, headers and body. Until then it
-    // stands as it is, as anything else does.
-    var answer = [[ODataExchange alloc] initWithRequest:[[monitor exchange] request] target:nil action:nil];
+    // The answer, as application/http; anything else stands as it is.
+    var type = OISIsHTTPResponse(http) ? OISHeaderOf(http, @"Content-Type") : nil,
+        wrapped = OISIsHTTPResponse(http) && [http statusCode] == 200 && type && type.toLowerCase().indexOf(@"application/http") === 0,
+        message = wrapped ? ODataHTTPMessage([wire data]) : nil,
+        answer = [[ODataExchange alloc] initWithRequest:[[monitor exchange] request] target:nil action:nil];
 
     [answer setContext:[[monitor exchange] context]];
     [answer setError:[wire error]];
     [answer setURLResponse:[wire URLResponse]];
     [answer setData:[wire data]];
+
+    if (message && [message status])
+    {
+        [answer setURLResponse:[[ODataURLResponse alloc] initWithURL:[[[monitor exchange] request] URL] statusCode:[message status]
+                                                         HTTPVersion:@"HTTP/1.1" headerFields:[message headers]]];
+        [answer setData:[message body]];
+    }
 
     // Not a 202 any more, so not polled again.
     [monitor finish](answer);
@@ -418,9 +434,139 @@ var OISURLWithoutCastExpansions = function(/* CPURL */ url)
 // LATER: not translated, it waits: -textAtURL:error:
 // LATER: not translated, it waits: -sendJSONMethod:URL:body:etag:error:
 // LATER: not translated, it waits: -sendChangeSet:error:
-// LATER: $batch: -sendChangeSet:target:action:
-// LATER: $batch: -changeSetDidFinish:
-// LATER: $batch: -changeSetResponsesFrom:requests:error:
+
+// Sends the requests as one change set of a $batch: they succeed or fail
+// together. Reports as -sendRequest:target:action: does, with the
+// exchange's responses set (one ODataHTTPResponse a request, in order), or
+// its error: that of the request that failed, or of the $batch itself.
+- (ODataExchange)sendChangeSet:(CPArray)requests target:(id)target action:(SEL)action
+{
+    var url = [CPURL URLWithString:[[_configuration serviceRoot] absoluteString] + @"$batch"],
+        batch = [CPURLRequest requestWithURL:url];
+
+    [batch setHTTPMethod:@"POST"];
+
+    if ([_configuration JSONBatch])
+    {
+        // 4.01's JSON batch format (JSON Format section 19).
+        [batch setHTTPBody:ODataJSONBatchBody(requests)];
+        [batch setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        [batch setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+    }
+    else
+    {
+        var boundary = @"batch_" + [[CPUUID UUID] UUIDString];
+
+        [batch setHTTPBody:ODataChangeSetBody(requests, boundary)];
+        [batch setValue:@"multipart/mixed; boundary=" + boundary forHTTPHeaderField:@"Content-Type"];
+        [batch setValue:@"multipart/mixed" forHTTPHeaderField:@"Accept"];
+    }
+
+    [_configuration applyToRequest:batch];
+
+    var exchange = [[ODataExchange alloc] initWithRequest:batch target:target action:action];
+
+    [exchange setContext:requests];
+    _changeSets[[exchange UID]] = requests;
+    [self transport:batch context:exchange action:@selector(changeSetDidFinish:)];
+
+    return exchange;
+}
+
+- (void)changeSetDidFinish:(ODataExchange)wire
+{
+    if ([self awaitedMonitor:wire finish:function(answer) { [self changeSetDidFinish:answer]; }])
+        return;
+
+    var exchange = [wire context],
+        requests = _changeSets[[exchange UID]] || [],
+        error = nil;
+
+    delete _changeSets[[exchange UID]];
+
+    [exchange setResponses:[self changeSetResponsesFrom:wire requests:requests error:@ref(error)]];
+    [exchange setError:error];
+    [exchange setURLResponse:[wire URLResponse]];
+    [exchange setData:[wire data]];
+    [exchange finish];
+}
+
+- (CPArray)changeSetResponsesFrom:(ODataExchange)wire requests:(CPArray)requests error:(@ref)error
+{
+    var response = [self responseFrom:wire error:error];
+
+    if (!response)
+        return nil;
+
+    var url = [[wire request] URL],
+        type = [response valueForHeader:@"Content-Type"] || @"",
+        responseBoundary = ODataMultipartBoundary(type),
+        isJSON = type.toLowerCase().indexOf(@"application/json") === 0,
+        parts = nil;
+
+    if (isJSON)
+        parts = ODataJSONBatchParts([response data]);
+    else if (responseBoundary)
+        parts = ODataBatchParts([response data], responseBoundary);
+
+    if (!parts)
+    {
+        if (error)
+            @deref(error) = OISError(ODataIncrementalStoreErrorDecoding, isJSON ? @"The $batch response is not a JSON batch response"
+                                                                                : @"The $batch response is not a multipart body");
+
+        return nil;
+    }
+
+    // A change set that failed is answered with one response: the failure
+    // (section 11.7.7.5). In JSON, each of its requests has one, the others
+    // 424 Failed Dependency: the failure is the one that is not.
+    var failure = nil;
+
+    for (var i = 0; i < parts.length; i++)
+    {
+        if ([parts[i] status] >= 400 && (!failure || [failure status] == 424))
+            failure = parts[i];
+    }
+
+    if (failure)
+    {
+        var index = [failure contentID] ? parseInt([failure contentID], 10) - 1 : 0,
+            failed = index >= 0 && index < requests.length ? [requests[index] URL] : url,
+            code = [failure status] == 412
+                ? ODataIncrementalStoreErrorOptimisticLocking
+                : ODataIncrementalStoreErrorHTTP + [failure status];
+
+        if (error)
+            @deref(error) = OISHTTPErrorWithChallenge(OISHTTPError(code, [failure status], failed, [failure body]), [failure valueForHeader:@"WWW-Authenticate"]);
+
+        return nil;
+    }
+
+    if (parts.length != requests.length)
+    {
+        if (error)
+            @deref(error) = OISError(ODataIncrementalStoreErrorDecoding, @"$batch answered " + parts.length + @" of " + requests.length + @" requests");
+
+        return nil;
+    }
+
+    var responses = [];
+
+    for (var i = 0; i < parts.length; i++)
+    {
+        var part = parts[i],
+            one = [[ODataHTTPResponse alloc] init];
+
+        [one setStatus:[part status]];
+        [one setData:[part body]];
+        [one setHeaders:[part headers]];
+        [one setURL:[requests[i] URL]];
+        responses.push(one);
+    }
+
+    return responses;
+}
 
 // The request of a JSON method, not sent: JSON body (a plain JavaScript
 // value, as all JSON here), If-Match, Prefer, and the configuration's

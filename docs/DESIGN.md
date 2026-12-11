@@ -24,8 +24,13 @@ object is for, and what is not here yet.
 - **A save's POSTs are the save's.** ODataKit posts new objects in
   `-obtainPermanentIDsForObjects:error:`; here the prepared save posts
   them, and that method answers from what the POSTs gave.
-- **Requests go one at a time.** There is no `$batch` yet, so a save is
-  not atomic: a request that fails leaves the earlier ones done.
+- **A save is one change set.** As in ODataKit, a save of two or more
+  requests is one `$batch` change set, so it takes effect whole or not at
+  all; a service that refuses `$batch` itself gets the requests one at a
+  time from then on. The POSTs go first and one at a time, each needing
+  the key the one before it was given: an insert that succeeds is not
+  undone by the change set after it failing (its key stands, and the next
+  save writes over what was posted).
 - **JSON at the wire is plain JavaScript**; the value coder's JSON is
   `CPDictionary`, `CPArray` and `CPNull`, as NSJSONSerialization's.
   `OISJSONObjects()` turns the first into the second where a payload's
@@ -41,7 +46,8 @@ object is for, and what is not here yet.
 | Object | Role | Knows / decides / does | Works with |
 |---|---|---|---|
 | `ODataIncrementalStore` | coordinator | Knows the rows, members, ETags and edit links it has read. Decides the order of a save's requests and what a failure means (a 412 or 404 is a save conflict). Prepares fetches, rows, relationships and saves, then answers Core Data from what it read. | client, mapper, query builder, schema |
-| `ODataClient` | service provider | Sends a request with the configuration's headers and reports the response or the error to a target. Makes a JSON request with its ETag. | configuration, transport, `ODataExchange` |
+| `ODataClient` | service provider | Sends a request with the configuration's headers and reports the response or the error to a target. Sends requests as one change set of a `$batch`, multipart or JSON, and reports a response a request, or the error of the one that failed. Makes a JSON request with its ETag. | configuration, transport, `ODataExchange`, `ODataBatchPart` |
+| `ODataBatchPart` | information holder | One HTTP message of a batch: a request or a response, its headers, body and Content-ID. `ODataBatch.j`'s functions write and read the bodies. | client |
 | `ODataExchange` | information holder | One request and what came of it; tells its target once. | transport, client |
 | `ODataXHRTransport` | interfacer | Starts an exchange over XMLHttpRequest and finishes it. Anything answering `-startExchange:` is a transport. | `ODataExchange` |
 | `ODataConfiguration` | information holder | The service root, credentials, versions and options; signs a request. | client, schema's authorizations |
@@ -60,7 +66,9 @@ Controllers are the application's; nothing here presents anything.
 Marked `// LATER: <what>` where it would be, and tests that need it are
 kept as `later_test…`.
 
-- `$batch` and change sets (so: atomic saves, JSON batch).
+- In the store: a save as one change set (the client sends one:
+  `-sendChangeSet:target:action:`), and the JSON batch format for a 4.01
+  service.
 - The retries the synchronous client has: without `$expand` casts after a
   400 or 501, of a repeatable request, and with refreshed credentials
   after a 401.
