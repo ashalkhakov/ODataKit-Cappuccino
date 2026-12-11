@@ -77,45 +77,6 @@ var OISXMLElement = function(/* CPString */ xml, /* CPString */ name)
     return nil;
 };
 
-// CAPPUCCINO: CPHTTPURLResponse has no +localizedStringForStatusCode:.
-// What Foundation answers for the statuses a service sends, and for any
-// other, what it answers for the status's class.
-var OISLocalizedStringForStatusCode = function(/* int */ status)
-{
-    var strings = {
-            200: @"no error", 201: @"created", 202: @"accepted", 204: @"no content",
-            301: @"moved permanently", 302: @"found", 303: @"see other", 304: @"not modified",
-            307: @"temporary redirect", 308: @"permanent redirect",
-            400: @"bad request", 401: @"unauthorized", 402: @"payment required", 403: @"forbidden",
-            404: @"not found", 405: @"method not allowed", 406: @"unacceptable",
-            407: @"proxy authentication required", 408: @"request timed out", 409: @"conflict",
-            410: @"no longer exists", 411: @"length required", 412: @"precondition failed",
-            413: @"request too large", 414: @"requested URL too long", 415: @"unsupported media type",
-            416: @"requested range not satisfiable", 417: @"expectation failed",
-            428: @"precondition required", 429: @"too many requests",
-            500: @"internal server error", 501: @"unimplemented", 502: @"bad gateway",
-            503: @"service unavailable", 504: @"gateway timed out", 505: @"unsupported version"
-        },
-        string = strings[status];
-
-    if (string)
-        return string;
-
-    if (status >= 500)
-        return @"server error";
-
-    if (status >= 400)
-        return @"client error";
-
-    if (status >= 300)
-        return @"redirected";
-
-    if (status >= 200)
-        return @"success";
-
-    return @"informational";
-};
-
 /* The body is a CPData, or the text a CPURLConnection gave: both read.
    Its JSON is read as JavaScript's own objects here, which is all the
    error's members need. */
@@ -202,7 +163,7 @@ function OISHTTPError(/* ODataIncrementalStoreErrorCode */ code, /* int */ statu
     if (!message)
     {
         message = [text length] && [text length] <= 300 && ![text hasPrefix:@"<"]
-            ? text : OISLocalizedStringForStatusCode(status);
+            ? text : [CPHTTPURLResponse localizedStringForStatusCode:status];
     }
 
     [info setObject:message forKey:CPLocalizedDescriptionKey];
@@ -332,7 +293,7 @@ function ODataServiceErrorWithTarget(/* int */ status, /* CPString */ message, /
 {
     var info = [CPMutableDictionary dictionary];
 
-    [info setObject:message || OISLocalizedStringForStatusCode(status) forKey:CPLocalizedDescriptionKey];
+    [info setObject:message || [CPHTTPURLResponse localizedStringForStatusCode:status] forKey:CPLocalizedDescriptionKey];
 
     if (target)
         [info setObject:target forKey:ODataErrorTargetKey];

@@ -40,85 +40,17 @@ var OISEntry = function(/* Object */ table, /* id */ key)
     return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : nil;
 };
 
-// CAPPUCCINO: -[CPString compare:options:] takes CPNumericSearch and does
-// not do it (it compares the strings as they are, so 10.0 is before 4.01).
-// The comparison ODataKit asks NSNumericSearch for: runs of digits as
-// numbers.
-var OISCompareNumerically = function(/* CPString */ left, /* CPString */ right)
-{
-    var a = (left || @"").match(/\d+|\D+/g) || [],
-        b = (right || @"").match(/\d+|\D+/g) || [];
-
-    for (var i = 0; i < a.length && i < b.length; i++)
-    {
-        var digits = /^\d/.test(a[i]) && /^\d/.test(b[i]),
-            x = digits ? parseInt(a[i], 10) : a[i],
-            y = digits ? parseInt(b[i], 10) : b[i];
-
-        if (x < y)
-            return CPOrderedAscending;
-
-        if (x > y)
-            return CPOrderedDescending;
-    }
-
-    return a.length < b.length ? CPOrderedAscending : a.length > b.length ? CPOrderedDescending : CPOrderedSame;
-};
-
-// CAPPUCCINO: a key path with a dot in a format (category.name) is read as
-// a key path expression of a key path expression (name, of category, of
-// the evaluated object), and -keyPath answers its last step only, where
-// Cocoa's answers category.name; and $s.city is one of the variable $s,
-// SUBQUERY(...).@count one of the subquery. What a key path expression
-// starts from (the evaluated object's expression, a variable's, a
-// subquery's), and through keyPath the whole path from there.
-var OISKeyPathStart = function(/* CPExpression */ expression, /* @ref */ keyPath)
-{
-    var path = nil,
-        start = expression;
-
-    while (start && [start expressionType] == CPKeyPathExpressionType)
-    {
-        path = path === nil ? [start keyPath] : [start keyPath] + @"." + path;
-        start = [start operand];
-    }
-
-    if (keyPath)
-        @deref(keyPath) = path;
-
-    return start;
-};
-
 // A key path of the evaluated object (NSKeyPathExpressionType on Apple and
-// in gnustep-base), and the whole of it.
+// in gnustep-base).
+// CAPPUCCINO: a key path of a variable ($s.city) or of a subquery
+// (SUBQUERY(...).@count) is a key path expression too, whose -operand is
+// the variable or the subquery, where Cocoa's is a valueForKeyPath:
+// function expression. The evaluated object's is the one whose operand is
+// the evaluated object.
 OISIsKeyPathExpression = function(/* CPExpression */ expression)
 {
-    if (!expression || [expression expressionType] != CPKeyPathExpressionType)
-        return NO;
-
-    var start = OISKeyPathStart(expression, nil);
-
-    return !start || [start expressionType] == CPEvaluatedObjectExpressionType;
-};
-
-OISKeyPathOfExpression = function(/* CPExpression */ expression)
-{
-    var keyPath = nil;
-
-    OISKeyPathStart(expression, @ref(keyPath));
-
-    return keyPath;
-};
-
-// CAPPUCCINO: $s in a format is read into a variable expression whose
-// -variable is a key path expression (CPPredicateScanner hands
-// +expressionForVariable: the expression it read after the $, not its
-// name), and so is a SUBQUERY's -variable. The variable's name, either way.
-var OISVariableName = function(/* CPExpression */ expression)
-{
-    var variable = [expression variable];
-
-    return [variable isKindOfClass:[CPExpression class]] ? OISKeyPathOfExpression(variable) : variable;
+    return expression != nil && [expression expressionType] == CPKeyPathExpressionType &&
+           [[expression operand] expressionType] == CPEvaluatedObjectExpressionType;
 };
 
 // An expression that applies a key path to another (the variable of a
@@ -133,7 +65,7 @@ var OISKeyPathOn = function(/* CPExpression */ expression, /* @ref */ base, /* @
             path = nil;
 
         if (OISIsKeyPathExpression(argument))
-            path = OISKeyPathOfExpression(argument);
+            path = [argument keyPath];
 
         if (!path && [argument expressionType] == CPConstantValueExpressionType && [[argument constantValue] isKindOfClass:[CPString class]])
             path = [argument constantValue];
@@ -147,16 +79,12 @@ var OISKeyPathOn = function(/* CPExpression */ expression, /* @ref */ base, /* @
         return YES;
     }
 
-    if ([expression expressionType] == CPKeyPathExpressionType)
+    // CAPPUCCINO: a key path expression of the variable or the subquery
+    // (see OISIsKeyPathExpression above).
+    if ([expression expressionType] == CPKeyPathExpressionType && !OISIsKeyPathExpression(expression))
     {
-        var path = nil,
-            start = OISKeyPathStart(expression, @ref(path));
-
-        if (!start || [start expressionType] == CPEvaluatedObjectExpressionType)
-            return NO;
-
-        @deref(base) = start;
-        @deref(keyPath) = path;
+        @deref(base) = [expression operand];
+        @deref(keyPath) = [expression keyPath];
 
         return YES;
     }
@@ -755,7 +683,7 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
 
 - (BOOL)speaks401
 {
-    return OISCompareNumerically(_version, @"4.01") != CPOrderedAscending;
+    return [_version compare:@"4.01" options:CPNumericSearch] != CPOrderedAscending;
 }
 
 // x in (a, b) in 4.01 (Part 2 section 5.1.1.1.12); x eq a or x eq b in
@@ -909,10 +837,11 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
 
         case CPKeyPathExpressionType:
             if (OISIsKeyPathExpression(expression))
-                return [self mapKeyPath:OISKeyPathOfExpression(expression) error:error];
+                return [self mapKeyPath:[expression keyPath] error:error];
 
-            // CAPPUCCINO: $s.city, a key path expression of the variable; as
-            // gnustep-base's key path composition is read.
+            // CAPPUCCINO: $s.city, a key path expression of the variable
+            // (see OISIsKeyPathExpression); as gnustep-base's key path
+            // composition is read.
             var variablePath = [self translateVariablePath:expression handled:nil error:error];
 
             if (variablePath)
@@ -927,7 +856,7 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
             return [ODataExpression variable:_lambdaVariable || @"$it" error:error];
 
         case CPVariableExpressionType:
-            if (_subqueryVariable && [OISVariableName(expression) isEqualToString:_subqueryVariable])
+            if (_subqueryVariable && [[expression variable] isEqualToString:_subqueryVariable])
                 return [ODataExpression variable:_lambdaVariable || @"$this" error:error];
 
             if (error)
@@ -1051,9 +980,7 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
     }
 
     // Arithmetic, as Apple and gnustep-base each name it.
-    // CAPPUCCINO: and as Cappuccino does, which has from:substract: for
-    // Cocoa's from:subtract: (a - b in a format, and CPPredicateUtilities).
-    var operators = { @"add:to:": @"add", @"from:subtract:": @"sub", @"from:substract:": @"sub", @"multiply:by:": @"mul", @"divide:by:": @"div",
+    var operators = { @"add:to:": @"add", @"from:subtract:": @"sub", @"multiply:by:": @"mul", @"divide:by:": @"div",
                       @"modulus:by:": @"mod", @"_add": @"add", @"_sub": @"sub", @"_mul": @"mul", @"_div": @"div" },
         op = OISEntry(operators, name);
 
@@ -1303,7 +1230,7 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
     if (!OISKeyPathOn(expression, @ref(base), @ref(keyPath)) || [base expressionType] != CPVariableExpressionType)
         return nil;
 
-    if (!_subqueryVariable || ![OISVariableName(base) isEqualToString:_subqueryVariable])
+    if (!_subqueryVariable || ![[base variable] isEqualToString:_subqueryVariable])
         return nil;
 
     _throughVariable++;
@@ -1329,9 +1256,9 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
         base = nil;
 
     if (OISIsKeyPathExpression(left))
-        keyPath = OISKeyPathOfExpression(left);
+        keyPath = [left keyPath];
     else if (!(OISKeyPathOn(left, @ref(base), @ref(keyPath)) && [base expressionType] == CPVariableExpressionType &&
-               _subqueryVariable && [OISVariableName(base) isEqualToString:_subqueryVariable]))
+               _subqueryVariable && [[base variable] isEqualToString:_subqueryVariable]))
         return nil;
 
     if (![keyPath isEqualToString:@"entity"] && ![keyPath hasSuffix:@".entity"])
@@ -1492,7 +1419,7 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
     if (OISIsKeyPathExpression(counted))
     {
         // count:(suppliers): suppliers.@count.
-        var plain = [CPComparisonPredicate predicateWithLeftExpression:[CPExpression expressionForKeyPath:OISKeyPathOfExpression(counted) + @".@count"]
+        var plain = [CPComparisonPredicate predicateWithLeftExpression:[CPExpression expressionForKeyPath:[counted keyPath] + @".@count"]
                                                        rightExpression:right modifier:CPDirectPredicateModifier type:type options:0];
 
         return [self translateComparison:plain error:error];
@@ -1526,7 +1453,7 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
         return nil;
     }
 
-    var collectionKeyPath = OISKeyPathOfExpression(collection),
+    var collectionKeyPath = [collection keyPath],
         element = nil,
         walk = _entity,
         parts = [collectionKeyPath componentsSeparatedByString:@"."];
@@ -1569,7 +1496,7 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
     var inner = [self innerFor:element];
 
     [inner setLambdaVariable:@"x" + _lambdaDepth];
-    [inner setSubqueryVariable:OISVariableName(counted)];
+    [inner setSubqueryVariable:[counted variable]];
     // none is not any: what it asks of the members is under that not.
     [inner setNegated:none ? !_negated : _negated];
 
@@ -1615,7 +1542,7 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
 
     var inner = [self innerFor:element];
 
-    [inner setSubqueryVariable:OISVariableName(counted)];
+    [inner setSubqueryVariable:[counted variable]];
     [inner setCountFilter:YES];
 
     var test = [inner expressionForPredicate:[counted predicate] error:error];
@@ -1855,7 +1782,7 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
 
     // Walk the path to its first collection: a to-many relationship, or an
     // attribute or complex member holding a collection of values.
-    var parts = [OISKeyPathOfExpression(left) componentsSeparatedByString:@"."],
+    var parts = [[left keyPath] componentsSeparatedByString:@"."],
         current = _elementType ? nil : _entity,
         currentType = _elementType,
         elementEntity = nil,
@@ -2072,7 +1999,7 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
     else if (OISIsKeyPathExpression(left))
     {
         var current = _entity,
-            keyPath = OISKeyPathOfExpression(left),
+            keyPath = [left keyPath],
             parts = [keyPath componentsSeparatedByString:@"."];
 
         for (var i = 0; i < [parts count]; i++)
@@ -2238,9 +2165,9 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
         return nil;
 
     if (_elementType)
-        [_mapper memberPath:[OISKeyPathOfExpression(expression) componentsSeparatedByString:@"."] ofType:_elementType memberType:@ref(type)];
+        [_mapper memberPath:[[expression keyPath] componentsSeparatedByString:@"."] ofType:_elementType memberType:@ref(type)];
     else
-        [_mapper propertyPathForKeyPath:OISKeyPathOfExpression(expression) entity:_entity memberType:@ref(type)];
+        [_mapper propertyPathForKeyPath:[expression keyPath] entity:_entity memberType:@ref(type)];
 
     return type;
 }
@@ -2271,7 +2198,7 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
     if (!OISIsKeyPathExpression(expression) || _elementType)
         return nil;
 
-    return [self attributeAtKeyPath:OISKeyPathOfExpression(expression) entity:_entity];
+    return [self attributeAtKeyPath:[expression keyPath] entity:_entity];
 }
 
 - (CPAttributeDescription)attributeAtKeyPath:(CPString)keyPath entity:(CPEntityDescription)entity

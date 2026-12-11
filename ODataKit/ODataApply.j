@@ -1293,8 +1293,7 @@ var OISAggregationMethods = nil;
 
 var OISDecimal = function(n)
 {
-    // (CPNumber's -decimalValue is not implemented in Cappuccino: by its text.)
-    return [n isKindOfClass:[CPDecimalNumber class]] ? n : [CPDecimalNumber decimalNumberWithString:String(n)];
+    return [n isKindOfClass:[CPDecimalNumber class]] ? n : [CPDecimalNumber decimalNumberWithDecimal:[n decimalValue]];
 };
 
 // PORT: JavaScript has one number type, so a number is real when it is not
@@ -1329,35 +1328,18 @@ var OISAddValues = function(values, value)
     values.push(value);
 };
 
-// CAPPUCCINO: a CPSet tells its members by their UID, and equal
-// CPDecimalNumbers (and CPDates) have each a UID of their own, so a CPSet
-// of them counts every one. How many of values are different, by -isEqual:.
+// CAPPUCCINO: a CPDecimalNumber and a plain number of the same value are
+// not -isEqual: (NSDecimalNumber's 2 and @2 are), so a CPSet counts them as
+// two. How many of values are different: a set's count, a plain number
+// taken as the decimal number it is.
 var OISCountDistinct = function(values)
 {
-    var plain = new Set(),
-        others = [];
+    var distinct = [CPSet set];
 
     for (var i = 0; i < values.length; i++)
-    {
-        var value = values[i],
-            type = typeof value;
+        [distinct addObject:typeof values[i] === "number" && isFinite(values[i]) ? OISDecimal(values[i]) : values[i]];
 
-        if (type === "string" || type === "number" || type === "boolean")
-        {
-            plain.add(type + ":" + value);
-            continue;
-        }
-
-        var seen = NO;
-
-        for (var j = 0; j < others.length && !seen; j++)
-            seen = [others[j] isEqual:value];
-
-        if (!seen)
-            others.push(value);
-    }
-
-    return plain.size + others.length;
+    return [distinct count];
 };
 
 // PORT: a CPDictionary's keys are strings, so a group is not found by its
@@ -1383,39 +1365,6 @@ var OISGroupSignature = function(key)
 
     return JSON.stringify(parts);
 };
-
-// CAPPUCCINO: CPPredicate has no +predicateWithBlock:. A predicate that is
-// a function of the object evaluated.
-@implementation OISBlockPredicate : CPPredicate
-{
-    Function _block;
-}
-
-+ (id)predicateWithBlock:(Function)block
-{
-    var predicate = [[self alloc] init];
-
-    predicate._block = block;
-
-    return predicate;
-}
-
-- (BOOL)evaluateWithObject:(id)object
-{
-    return _block(object, nil);
-}
-
-- (BOOL)evaluateWithObject:(id)object substitutionVariables:(CPDictionary)variables
-{
-    return _block(object, variables);
-}
-
-- (CPString)predicateFormat
-{
-    return @"BLOCKPREDICATE";
-}
-
-@end
 
 var OISRowOperand = function(e, error)
 {
@@ -1793,7 +1742,7 @@ var OISRowOperand = function(e, error)
         }
 
         // Defined: the row has the property, null or not.
-        return [OISBlockPredicate predicateWithBlock:function(row, bindings)
+        return [CPPredicate predicateWithBlock:function(row, bindings)
         {
             var at = row;
 

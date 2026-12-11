@@ -27,7 +27,6 @@
 @class ODataSchemaEntityType
 
 @global OISIsKeyPathExpression
-@global OISKeyPathOfExpression
 
 var OISPercentEncode = function(/* CPString */ value)
 {
@@ -843,7 +842,7 @@ var OISGroupedLiteral = function(/* id */ value)
             var prop = properties[i],
                 path = [prop isKindOfClass:[CPString class]] ? prop
                      : [prop isKindOfClass:[CPExpressionDescription class]] && OISIsKeyPathExpression([prop expression])
-                       ? OISKeyPathOfExpression([prop expression]) : nil;
+                       ? [[prop expression] keyPath] : nil;
 
             if ([prop isKindOfClass:[CPAttributeDescription class]])
                 path = [prop name];
@@ -885,7 +884,7 @@ var OISGroupedLiteral = function(/* id */ value)
 
                 if (OISIsKeyPathExpression(expression))
                 {
-                    [names addObject:[_mapper propertyPathForKeyPath:OISKeyPathOfExpression(expression) entity:entity]];
+                    [names addObject:[_mapper propertyPathForKeyPath:[expression keyPath] entity:entity]];
                     continue;
                 }
 
@@ -1237,7 +1236,7 @@ var OISGroupedLiteral = function(/* id */ value)
     if (!OISIsKeyPathExpression(left) || [right expressionType] != CPConstantValueExpressionType)
         return nil;
 
-    var path = [names objectForKey:OISKeyPathOfExpression(left)],
+    var path = [names objectForKey:[left keyPath]],
         literal = OISGroupedLiteral([right constantValue]),
         operators = {};
 

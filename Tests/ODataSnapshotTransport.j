@@ -57,19 +57,8 @@ var OISUnescape = function(/* CPString */ s)
     }
 };
 
-// CAPPUCCINO: CPURL has no -query (-parameterString gives it, which is
-// another part of a URL in Foundation), and its -path keeps the percent
-// escapes NSURL's -path resolves. Both read from the absolute string.
-var OISURLQuery = function(/* CPURL */ url)
-{
-    var whole = [url absoluteString] || @"",
-        hash = whole.indexOf(@"#"),
-        rest = hash === -1 ? whole : whole.substring(0, hash),
-        mark = rest.indexOf(@"?");
-
-    return mark === -1 ? nil : rest.substring(mark + 1);
-};
-
+// CAPPUCCINO: -[CPURL path] keeps the percent escapes NSURL's -path
+// resolves.
 var OISURLPath = function(/* CPURL */ url)
 {
     var path = [[url absoluteURL] path] || @"";
@@ -88,7 +77,7 @@ var OISURLPath = function(/* CPURL */ url)
 var OISQueryDictionary = function(/* CPURL */ url)
 {
     var out = {},
-        query = OISURLQuery(url);
+        query = [url query];
 
     if (![query length])
         return out;
@@ -182,8 +171,7 @@ var OISResponse = function(/* CPURL */ url, /* int */ status, /* CPDictionary */
 };
 
 // PORT: no OISAppendText(): a body is a string. The message is returned,
-// where ODataKit appends it to its data. The reason phrase is ODataBatch.j's
-// (CAPPUCCINO: CPHTTPURLResponse has no +localizedStringForStatusCode:).
+// where ODataKit appends it to its data.
 var OISAppendMessage = function(/* int */ status, /* CPDictionary */ headers, /* CPString */ body, /* CPString */ contentID)
 {
     var out = @"Content-Type: application/http\r\nContent-Transfer-Encoding: binary\r\n";
@@ -191,7 +179,7 @@ var OISAppendMessage = function(/* int */ status, /* CPDictionary */ headers, /*
     if (contentID)
         out += @"Content-ID: " + contentID + @"\r\n";
 
-    out += @"\r\nHTTP/1.1 " + status + @" " + ODataHTTPReasonPhrase(status) + @"\r\n";
+    out += @"\r\nHTTP/1.1 " + status + @" " + [CPHTTPURLResponse localizedStringForStatusCode:status] + @"\r\n";
 
     var names = headers ? [headers allKeys] : [];
 

@@ -120,9 +120,8 @@ var OISObjectFromJSON = function(value)
 // +matchesPatternFindingECMAScript:error: needs none of it: OData's
 // pattern is ECMAScript's, and Cappuccino's MATCHES reads its pattern as a
 // JavaScript RegExp, so no dialect is written into another. The pattern
-// that finds it anywhere, whether MATCHES tests the whole text (as
-// Cocoa's) or finds the pattern in it (as Cappuccino's does now); nil for
-// what is no pattern.
+// that finds it anywhere in the text, the whole of which MATCHES tests;
+// nil for what is no pattern.
 var OISMatchesPatternFindingECMAScript = function(pattern)
 {
     try
@@ -135,19 +134,6 @@ var OISMatchesPatternFindingECMAScript = function(pattern)
     }
 
     return @"[\\s\\S]*(?:" + pattern + @")[\\s\\S]*";
-};
-
-// CAPPUCCINO: CPNumber's -decimalValue is not implemented ("NOT YET
-// IMPLEMENTED"), so ODataKit's [NSDecimalNumber decimalNumberWithDecimal:
-// [number decimalValue]] is written through the number's text, as
-// CPDecimalNumber's own -compare: does. To be -decimalValue again when
-// Cappuccino has it.
-var OISDecimalNumber = function(number)
-{
-    if ([number isKindOfClass:[CPDecimalNumber class]])
-        return number;
-
-    return [CPDecimalNumber decimalNumberWithString:number.toString()];
 };
 
 var OISViolation = function(object, key, message)
@@ -800,8 +786,8 @@ var OISAddNameProblems = function(entities, problems)
 
             if ([step isKindOfClass:[CPNumber class]] && [value isKindOfClass:[CPNumber class]] && [step doubleValue] != 0)
             {
-                var v = OISDecimalNumber(value),
-                    m = OISDecimalNumber(step),
+                var v = [CPDecimalNumber decimalNumberWithDecimal:[value decimalValue]],
+                    m = [CPDecimalNumber decimalNumberWithDecimal:[step decimalValue]],
                     quotient = [v decimalNumberByDividingBy:m],
                     whole = [CPDecimalNumberHandler decimalNumberHandlerWithRoundingMode:CPRoundPlain scale:0 raiseOnExactness:NO
                                                                          raiseOnOverflow:NO raiseOnUnderflow:NO raiseOnDivideByZero:NO];

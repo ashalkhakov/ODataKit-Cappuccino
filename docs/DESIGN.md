@@ -94,25 +94,28 @@ kept as `later_test…`.
 ## Cappuccino
 
 What the translation found in Cappuccino's Foundation and its compiler is
-marked `// CAPPUCCINO:` where it is worked around. These are to be fixed
-in the fork (`../Cappuccino-fork`) and the marks removed:
+fixed in the fork (`../Cappuccino-fork`, branch `patched`), which the
+tests' Foundation is built from. What is not fixed there yet, or not
+where the tests run, is marked `// CAPPUCCINO:` where it is worked
+around, and the mark goes with the fix:
 
-- `-[CPURLRequest copy]` shares its headers with the original and drops
-  the timeout; there is no `-setTimeoutInterval:`; a nil header value is
-  kept instead of removing the header.
-- No `CPURLCredential`, no `-[CPURL query]`, no
-  `+[CPHTTPURLResponse localizedStringForStatusCode:]`, no
-  `+[CPPredicate predicateWithBlock:]`.
-- A `CPDictionary` breaks on the key `__proto__`.
-- `-[CPNumber decimalValue]` throws; a `CPSet` tells equal
-  `CPDecimalNumber`s apart; an empty `CPData` throws on `-length`.
-- The predicate parser: a dotted key path keeps only its last part,
-  `@sum` in `products.@sum.unitPrice` is lost, a variable's name is an
-  expression, MATCHES finds its pattern anywhere, and subtraction is
-  spelled `from:substract:`.
-- `-[CPString compare:options:]` ignores `CPNumericSearch`;
-  `-stringByReplacingOccurrencesOfString:withString:` reads `$&` in the
-  replacement.
+- A `CPDictionary` breaks on the key `__proto__`, and an empty `CPData`
+  throws on `-length`. Both are fixed in the fork, but they are the
+  Objective-J runtime's (`CFDictionary.js`, `CFData.js`), and under Node
+  the runtime is the `@objj/runtime` package's own copy of those files.
+- No `CPURLCredential` (`ODataConfiguration.j` has one: a user and a
+  password), and no `CPURLComponents`: a URL's query is changed by hand.
+- `-[CPURL path]` keeps the percent escapes `NSURL`'s resolves.
+- The predicate parser: a key path of a variable (`$s.city`) or of a
+  subquery (`SUBQUERY(…).@count`) is a key path expression whose operand
+  is the variable or the subquery, where Cocoa's is a `valueForKeyPath:`
+  function expression. So a key path expression is the evaluated object's
+  only when its operand is (`OISIsKeyPathExpression`).
+- A `CPDecimalNumber` and a plain number of the same value are not
+  `-isEqual:`, so a `CPSet` counts them as two (`OISCountDistinct`).
 - The compiler writes `(a ? b : c) ? d : e` as `a ? b : (c ? d : e)`, and
   a trailing `//` comment on an ivar line with `@accessors` can stop a
   file loading.
+
+The marks in `ODataSchema.j` are of the language, not of a bug: an ivar
+starts nil, a message to nil answers nil, and `a ?: b` is not `a || b`.

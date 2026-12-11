@@ -39,11 +39,8 @@
 
 - (CPDictionary)queryFromURL:(CPURL)url
 {
-    // PORT: a CPURL has no -query: what follows the ? of its string.
     var out = [CPMutableDictionary dictionary],
-        string = [url absoluteString],
-        mark = string.indexOf("?"),
-        query = mark == -1 ? @"" : string.substring(mark + 1);
+        query = [url query];
 
     if (![query length])
         return out;

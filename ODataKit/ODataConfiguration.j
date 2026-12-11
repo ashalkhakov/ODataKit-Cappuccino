@@ -268,8 +268,7 @@ var OISSetBasic = function(/* CPURLRequest */ request, /* CPURLCredential */ cre
     [request setValue:_version forHTTPHeaderField:@"OData-Version"];
     [request setValue:_maxVersion forHTTPHeaderField:@"OData-MaxVersion"];
     [request setValue:_userAgent forHTTPHeaderField:@"User-Agent"];
-    // CAPPUCCINO: CPURLRequest has no -setTimeoutInterval:.
-    request._timeoutInterval = _timeout;
+    [request setTimeoutInterval:_timeout];
     [self signRequest:request];
 }
 

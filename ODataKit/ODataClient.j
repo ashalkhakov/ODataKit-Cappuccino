@@ -61,13 +61,6 @@ var OISHeaderOf = function(/* CPHTTPURLResponse */ response, /* CPString */ name
     return nil;
 };
 
-// CAPPUCCINO: -[CPURLRequest setValue:forHTTPHeaderField:] keeps a nil
-// value rather than take the header out, as NSMutableURLRequest's does.
-var OISRemoveHeader = function(/* CPURLRequest */ request, /* CPString */ name)
-{
-    [[request allHTTPHeaderFields] removeObjectForKey:name];
-};
-
 // MARK: - The client
 
 // $expand's items, at its top level: A($select=B,C),D is A($select=B,C) and D.
@@ -224,7 +217,7 @@ var OISURLWithoutCastExpansions = function(/* CPURL */ url)
 // The client's own exchange rides in the transport's as its context.
 - (ODataExchange)sendRequest:(CPURLRequest)request target:(id)target action:(SEL)action
 {
-    var req = ODataCopyRequest(request);
+    var req = [request copy];
 
     [_configuration applyToRequest:req];
 
@@ -362,9 +355,9 @@ var OISURLWithoutCastExpansions = function(/* CPURL */ url)
 
     [request setHTTPMethod:method];
     [_configuration applyToRequest:request];
-    OISRemoveHeader(request, @"Prefer");
-    OISRemoveHeader(request, @"Repeatability-Request-ID");
-    OISRemoveHeader(request, @"Repeatability-First-Sent");
+    [request setValue:nil forHTTPHeaderField:@"Prefer"];
+    [request setValue:nil forHTTPHeaderField:@"Repeatability-Request-ID"];
+    [request setValue:nil forHTTPHeaderField:@"Repeatability-First-Sent"];
 
     return request;
 }

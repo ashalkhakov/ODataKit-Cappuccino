@@ -40,22 +40,6 @@ var OISIsJSONObject = function(json)
     return json !== nil && json !== undefined && typeof json === "object" && !Array.isArray(json) && !json.isa;
 };
 
-// CAPPUCCINO: -[CPURLRequest copy] gives the copy the original's own
-// dictionary of header fields, so a header set on one is set on both, and
-// forgets the timeout.  The copy ODataKit means by -copy and -mutableCopy.
-ODataCopyRequest = function(/* CPURLRequest */ request)
-{
-    if (!request)
-        return nil;
-
-    var copy = [request copy];
-
-    copy._HTTPHeaderFields = [CPMutableDictionary dictionaryWithDictionary:[request allHTTPHeaderFields]];
-    copy._timeoutInterval = [request timeoutInterval];
-
-    return copy;
-};
-
 // Core.Messages (the Core vocabulary's MessageType): what a service says
 // of a request it answered, alongside the answer: a price rounded, a
 // field ignored. In a JSON body as the instance annotation
@@ -339,7 +323,7 @@ ODataNormalizedControlInformation = function(json, /* CPString */ version)
 {
     if (self = [super init])
     {
-        _request = ODataCopyRequest(request);
+        _request = [request copy];
         _target = target;
         _action = action;
         _finished = NO;

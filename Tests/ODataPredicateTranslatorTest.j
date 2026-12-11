@@ -26,22 +26,6 @@
 // LATER: ODataRegex
 @class ODataRegex
 
-// CAPPUCCINO: products.@sum.unitPrice in a format is read as
-// products.@unitPrice (after the @, CPPredicateScanner reads sum.unitPrice
-// as a key path of a key path and keeps its last step), so a comparison
-// with a collection operator is built here, not parsed: a key path (a
-// string that begins with a letter) or a constant on each side.
-var OISComparison = function(/* id */ left, /* int */ type, /* id */ right)
-{
-    var side = function(value)
-    {
-        return [value isKindOfClass:[CPString class]] ? [CPExpression expressionForKeyPath:value] : [CPExpression expressionForConstantValue:value];
-    };
-
-    return [CPComparisonPredicate predicateWithLeftExpression:side(left) rightExpression:side(right)
-                                                     modifier:CPDirectPredicateModifier type:type options:0];
-};
-
 @implementation ODataPredicateTranslatorTest : OJTestCase
 {
     ODataPredicateTranslator _translator;
@@ -355,8 +339,7 @@ var OISComparison = function(/* id */ left, /* int */ type, /* id */ right)
 {
     var categories = [[ODataPredicateTranslator alloc] initWithMapper:[[ODataPropertyMapper alloc] init]
                                                                entity:OISCatalogEntity(@"Category")],
-        // CAPPUCCINO: built, not parsed (OISComparison above), each of them.
-        sum = OISComparison(@"products.@sum.unitPrice", CPGreaterThanPredicateOperatorType, 40),
+        sum = [CPPredicate predicateWithFormat:@"products.@sum.unitPrice > 40"],
         error = nil;
 
     [self assertNull:[categories translatePredicate:sum error:@ref(error)]];
@@ -366,25 +349,24 @@ var OISComparison = function(/* id */ left, /* int */ type, /* id */ right)
     [categories setWritesAggregates:YES];
 
     var cases = [
-            [sum, @"Products/aggregate(UnitPrice with sum) gt 40"],
-            [OISComparison(@"products.@avg.unitPrice", CPLessThanPredicateOperatorType, 20), @"Products/aggregate(UnitPrice with average) lt 20"],
-            [OISComparison(@"products.@max.unitPrice", CPGreaterThanOrEqualToPredicateOperatorType, @"products.@min.unitPrice"),
-             @"Products/aggregate(UnitPrice with max) ge Products/aggregate(UnitPrice with min)"],
-            [[CPPredicate predicateWithFormat:@"products.@count > 2"], @"Products/$count gt 2"]
+            [@"products.@sum.unitPrice > 40", @"Products/aggregate(UnitPrice with sum) gt 40"],
+            [@"products.@avg.unitPrice < 20", @"Products/aggregate(UnitPrice with average) lt 20"],
+            [@"products.@max.unitPrice >= products.@min.unitPrice", @"Products/aggregate(UnitPrice with max) ge Products/aggregate(UnitPrice with min)"],
+            [@"products.@count > 2", @"Products/$count gt 2"]
         ];
 
     for (var i = 0; i < [cases count]; i++)
     {
         error = nil;
 
-        var got = [categories translatePredicate:cases[i][0] error:@ref(error)];
+        var got = [categories translatePredicate:[CPPredicate predicateWithFormat:cases[i][0]] error:@ref(error)];
 
         [self assert:cases[i][1] equals:got message:cases[i][0] + @": " + error];
         [self assertParses:got];
     }
 
     error = nil;
-    [self assertNull:[categories translatePredicate:OISComparison(@"products.@sum.suppliers", CPGreaterThanPredicateOperatorType, 1) error:@ref(error)] message:@"not an attribute"];
+    [self assertNull:[categories translatePredicate:[CPPredicate predicateWithFormat:@"products.@sum.suppliers > 1"] error:@ref(error)] message:@"not an attribute"];
     [self assertNotNull:error];
 }
 
