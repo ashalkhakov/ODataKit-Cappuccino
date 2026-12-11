@@ -1,0 +1,113 @@
+# Design
+
+ODataKit for Cappuccino is a translation of ODataKit's client, file by
+file (see `CLAUDE.md` for how). This file says what was decided, what each
+object is for, and what is not here yet.
+
+## Decisions
+
+- **A store that takes its time.** ODataKit's store asks its service
+  inside `-executeRequest:withContext:error:` and waits. A browser cannot
+  wait, so this store follows the contract FreeCoreData for Cappuccino has
+  for such stores (`CPIncrementalStore.j`): it is asked to *prepare* a
+  fetch, a save, a row or a relationship, calls the handler later, and
+  then answers the synchronous method at once from what it read. `nil`
+  from `-newValuesForObjectWithID:…` or `-newValueForRelationship:…` means
+  "not read yet". The methods that talk to the service are written again
+  around a completion function and are marked "port only"; the rest is
+  ODataKit's, in its order.
+- **$metadata is read before the store is made.** The coordinator asks the
+  class (`+_prepareStoreAtURL:options:completionHandler:`) when the store
+  is added with a description. Added at once
+  (`-addPersistentStoreWithType:…`) the store opens without a schema: no
+  `$select`, OData 4.0 syntax, nothing checked against the service.
+- **A save's POSTs are the save's.** ODataKit posts new objects in
+  `-obtainPermanentIDsForObjects:error:`; here the prepared save posts
+  them, and that method answers from what the POSTs gave.
+- **Requests go one at a time.** There is no `$batch` yet, so a save is
+  not atomic: a request that fails leaves the earlier ones done.
+- **JSON at the wire is plain JavaScript**; the value coder's JSON is
+  `CPDictionary`, `CPArray` and `CPNull`, as NSJSONSerialization's.
+  `OISJSONObjects()` turns the first into the second where a payload's
+  value goes to the coder, and `OISJSONText()` writes either as text.
+- **Bodies are strings**: an exchange's data, a request's body, a resource
+  identifier's `data`, `$metadata`.
+- **XML is read here.** Cappuccino has no XML parser and the tests run
+  under Node, which has no DOMParser: `OISXML.j` has a small reader, and
+  an `OISXMLParser` with NSXMLParser's delegate methods.
+
+## Roles
+
+| Object | Role | Knows / decides / does | Works with |
+|---|---|---|---|
+| `ODataIncrementalStore` | coordinator | Knows the rows, members, ETags and edit links it has read. Decides the order of a save's requests and what a failure means (a 412 or 404 is a save conflict). Prepares fetches, rows, relationships and saves, then answers Core Data from what it read. | client, mapper, query builder, schema |
+| `ODataClient` | service provider | Sends a request with the configuration's headers and reports the response or the error to a target. Makes a JSON request with its ETag. | configuration, transport, `ODataExchange` |
+| `ODataExchange` | information holder | One request and what came of it; tells its target once. | transport, client |
+| `ODataXHRTransport` | interfacer | Starts an exchange over XMLHttpRequest and finishes it. Anything answering `-startExchange:` is a transport. | `ODataExchange` |
+| `ODataConfiguration` | information holder | The service root, credentials, versions and options; signs a request. | client, schema's authorizations |
+| `ODataSchema` and its types | information holder | What `$metadata` declares: types, sets, keys, navigation, annotations, capabilities, authorizations. | `OISXMLParser` |
+| `ODataPropertyMapper` | service provider | Decides the wire name of an entity, attribute or relationship, an entity's key and set, and whether the model matches the schema. | model, schema, value coder |
+| `ODataValueCoder` | service provider | Turns a Core Data value into its JSON and its URL literal, and back, by Edm type. | schema |
+| `ODataPredicateTranslator` | service provider | Turns a `CPPredicate` into a `$filter` expression, or says it cannot. | mapper, expressions |
+| `ODataQueryBuilder` | service provider | Decides the query options and URL of a fetch, a read by key and a relationship. | mapper, translator, `ODataQueryOptions` |
+| `ODataExpression`, `ODataQueryOptions`, `ODataApply` | structurer | The OData URL grammar: parse, hold and write expressions and options. | `OISLexer` |
+| `ODataResourceIdentifier` | information holder | An entity's set and key; its canonical path; the reference object of an object ID. | value coder |
+
+Controllers are the application's; nothing here presents anything.
+
+## Not here yet
+
+Marked `// LATER: <what>` where it would be, and tests that need it are
+kept as `later_test…`.
+
+- `$batch` and change sets (so: atomic saves, JSON batch).
+- The retries the synchronous client has: without `$expand` casts after a
+  400 or 501, of a repeatable request, and with refreshed credentials
+  after a 401.
+- `ODataModelBuilder` (a model from a schema, and its version check),
+  `ODataCSDL` (CSDL in JSON), `ODataRegex` (LIKE and MATCHES are refused),
+  `ODataFunctionExpression` and `ODataSortDescriptor`.
+- In the store: capabilities and `Validation.*` checks before sending,
+  `Core.Messages`, grouping and aggregation (`$apply`), `$compute`,
+  dynamic properties of open types, streams and media entities, what the
+  service does not serve, change tracking, batch updates and deletes,
+  persistent history, tracing.
+- The service side (`ODataService`, `ODataPredicateBuilder`), which most of
+  `ODataPredicatePairTest.j` needs.
+- A test of `ODataXHRTransport` in a browser, and a translation of
+  ODataKit's `ODataXMLTests.m`.
+
+## Differences from ODataKit
+
+- An Edm.Int64 beyond 2^53 is rounded (a JavaScript number); an Edm.Decimal
+  keeps its digits in a `CPDecimalNumber`. A date keeps milliseconds.
+- A whole number counts as an integer where ODataKit asks a number's type.
+- Blocks are functions; out-parameters are `@ref`; the classes' private
+  state has accessors, there being no class extensions.
+- A boolean key literal is `true`, where ODataKit's is `1`.
+
+## Cappuccino
+
+What the translation found in Cappuccino's Foundation and its compiler is
+marked `// CAPPUCCINO:` where it is worked around. These are to be fixed
+in the fork (`../Cappuccino-fork`) and the marks removed:
+
+- `-[CPURLRequest copy]` shares its headers with the original and drops
+  the timeout; there is no `-setTimeoutInterval:`; a nil header value is
+  kept instead of removing the header.
+- No `CPURLCredential`, no `-[CPURL query]`, no
+  `+[CPHTTPURLResponse localizedStringForStatusCode:]`, no
+  `+[CPPredicate predicateWithBlock:]`.
+- A `CPDictionary` breaks on the key `__proto__`.
+- `-[CPNumber decimalValue]` throws; a `CPSet` tells equal
+  `CPDecimalNumber`s apart; an empty `CPData` throws on `-length`.
+- The predicate parser: a dotted key path keeps only its last part,
+  `@sum` in `products.@sum.unitPrice` is lost, a variable's name is an
+  expression, MATCHES finds its pattern anywhere, and subtraction is
+  spelled `from:substract:`.
+- `-[CPString compare:options:]` ignores `CPNumericSearch`;
+  `-stringByReplacingOccurrencesOfString:withString:` reads `$&` in the
+  replacement.
+- The compiler writes `(a ? b : c) ? d : e` as `a ? b : (c ? d : e)`, and
+  a trailing `//` comment on an ivar line with `@accessors` can stop a
+  file loading.

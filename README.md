@@ -1,0 +1,70 @@
+# ODataKit for Cappuccino
+
+Core Data over an OData v4 service, in the browser: ODataKit's client
+translated into Objective-J, as a store of
+[FreeCoreData for Cappuccino](../FreeCoreData-Cappuccino).
+
+A fetch request becomes `$filter`, `$orderby`, `$top`, `$skip`, `$select`
+and `$expand`; a save becomes POST, PATCH, DELETE and `$ref` requests, with
+ETags sent as `If-Match` and a 412 reported as a save conflict. The
+service's `$metadata` says what the model leaves unsaid.
+
+## Using it
+
+A browser cannot wait for the network, so the store is one that takes its
+time: it is added with a description, fetched from with an asynchronous
+fetch request, and saved to with a completion handler. A fault reads empty
+until its row arrives, and then tells its observers.
+
+```objj
+@import <CoreData/CoreData.j>
+@import <ODataKit/ODataKit.j>
+
+[ODataIncrementalStore registerStore];
+
+var description = [CPPersistentStoreDescription persistentStoreDescriptionWithURL:
+        [CPURL URLWithString:@"https://services.example/V4/Northwind.svc/"]];
+
+[description setType:[ODataIncrementalStore storeType]];
+[coordinator addPersistentStoreWithDescription:description completionHandler:function(description, error)
+{
+    // $metadata has been read; fetch.
+}];
+
+[context executeRequest:[[CPAsynchronousFetchRequest alloc] initWithFetchRequest:fetch completionBlock:function(result)
+{
+    var products = [result finalResult];
+}] error:nil];
+
+[context saveWithCompletionHandler:function(error)
+{
+    // nil: the service has it
+}];
+```
+
+The model says how it maps to the service in its `userInfo` (`OData.entitySet`,
+`OData.key`, `OData.name`, …), as ODataKit's does; `Tests/Fixtures/Catalog.momd`
+is ODataKit's Catalog example compiled with FreeCoreData's `momc`.
+
+## Building and testing
+
+```sh
+Scripts/setup.sh        # links Foundation, CoreData and the tools from ../FreeCoreData-Cappuccino
+Scripts/run-tests.sh    # every Tests/*Test.j under Node; -v shows the failures
+```
+
+The tests run against ODataKit's recorded requests and responses
+(`../ODataKit/Tests/Snapshots`, or `OIS_SNAPSHOTS`); no service is needed.
+
+## What is here, and what is not yet
+
+See [docs/DESIGN.md](docs/DESIGN.md). In short: the store (fetch, faults,
+relationships, save, conflicts), the client and transport, the schema
+reader, values, the property mapper, the predicate translator and the query
+builder. Not yet: `$batch`, the service side, model generation from a
+schema, streams, change tracking, persistent history, capabilities,
+grouping and aggregation in the store.
+
+## Licence
+
+LGPL-2.1-or-later, as ODataKit: see [LICENSE](LICENSE).

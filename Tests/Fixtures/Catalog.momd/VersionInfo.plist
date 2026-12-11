@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSManagedObjectModel_CurrentVersionName</key>
+	<string>Catalog</string>
+	<key>NSManagedObjectModel_VersionHashes</key>
+	<dict>
+		<key>Catalog</key>
+		<dict>
+			<key>Category</key>
+			<data>
+			hr0RkBTH+eBHzdZfMLryc3iX+K86V3AU2tH2CLllVGI=
+			</data>
+			<key>Location</key>
+			<data>
+			onQEILG1KbTgelHxrtAwNN80Yrgce1/7NGC396dJk0k=
+			</data>
+			<key>Product</key>
+			<data>
+			AIax6jVuzI4V0v1zuQTY4JupCe/c0Nfa5Ki+JWaltR8=
+			</data>
+			<key>Stock</key>
+			<data>
+			I7mi2VcuoyJIJKxwBw3ht72qKDaUbqgvadwYwsFqkig=
+			</data>
+			<key>Supplier</key>
+			<data>
+			z6nUBDK2kQ44VMfdua2zNXRbcqVVCq+Iyh7PikRwCuE=
+			</data>
+		</dict>
+	</dict>
+</dict>
+</plist>

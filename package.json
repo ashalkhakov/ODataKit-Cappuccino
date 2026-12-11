@@ -1,0 +1,19 @@
+{
+    "name": "odatakit-cappuccino",
+    "version": "0.0.1",
+    "private": true,
+    "description": "ODataKit's client for Cappuccino: Core Data over an OData v4 service",
+    "license": "LGPL-2.1-or-later",
+    "scripts": {
+        "test": "Scripts/run-tests.sh"
+    },
+    "objj-frameworks": [
+        "Frameworks"
+    ],
+    "objj-debug-frameworks": [
+        "Frameworks/Debug"
+    ],
+    "engines": {
+        "node": ">=18.0.0"
+    }
+}
