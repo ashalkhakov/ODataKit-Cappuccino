@@ -66,9 +66,6 @@ Controllers are the application's; nothing here presents anything.
 Marked `// LATER: <what>` where it would be, and tests that need it are
 kept as `later_test…`.
 
-- In the store: a save as one change set (the client sends one:
-  `-sendChangeSet:target:action:`), and the JSON batch format for a 4.01
-  service.
 - The retries the synchronous client has: without `$expand` casts after a
   400 or 501, of a repeatable request, and with refreshed credentials
   after a 401.
