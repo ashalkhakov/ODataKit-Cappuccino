@@ -57,6 +57,13 @@ Scripts/run-tests.sh    # every Tests/*Test.j under Node; -v shows the failures
 The tests run against ODataKit's recorded requests and responses
 (`../ODataKit/Tests/Snapshots`, or `OIS_SNAPSHOTS`); no service is needed.
 
+Against a service that is running, over XMLHttpRequest as in a browser:
+
+```sh
+../ODataKit/Server/build/ois-serve -Model Tests/Fixtures/Catalog.momd -StoreType InMemory -Port 8651 &
+Scripts/live-check.sh     # posts, fetches, changes and deletes a category and two products
+```
+
 ## What is here, and what is not yet
 
 See [docs/DESIGN.md](docs/DESIGN.md). In short: the store (fetch, faults,

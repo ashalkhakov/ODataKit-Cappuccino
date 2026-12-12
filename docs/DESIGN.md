@@ -79,8 +79,12 @@ kept as `later_test…`.
   persistent history, tracing.
 - The service side (`ODataService`, `ODataPredicateBuilder`), which most of
   `ODataPredicatePairTest.j` needs.
-- A test of `ODataXHRTransport` in a browser, and a translation of
-  ODataKit's `ODataXMLTests.m`.
+- `ODataXHRTransport` in a browser: `Scripts/live-check.sh` runs the store
+  against a running `ois-serve` over Node's XMLHttpRequest, which has no
+  CORS; a page on another origin than its service needs the service to
+  answer preflights, and `ois-serve` answers OPTIONS with 405 unless it is
+  given a CORS stage.
+- A translation of ODataKit's `ODataXMLTests.m`.
 
 ## Differences from ODataKit
 
