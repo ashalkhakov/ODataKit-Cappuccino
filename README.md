@@ -2,7 +2,7 @@
 
 Core Data over an OData v4 service, in the browser: ODataKit's client
 translated into Objective-J, as a store of
-[FreeCoreData for Cappuccino](../FreeCoreData-Cappuccino).
+[FreeCoreData for Cappuccino](https://github.com/ashalkhakov/FreeCoreData-Cappuccino).
 
 A fetch request becomes `$filter`, `$orderby`, `$top`, `$skip`, `$select`
 and `$expand`; a save becomes POST, PATCH, DELETE and `$ref` requests, with
@@ -58,6 +58,12 @@ Examples/Catalog/setup.sh && Examples/Catalog/run.sh    # then open http://127.0
 ```
 
 ## Building and testing
+
+It is built beside its neighbours: checkouts of
+[FreeCoreData for Cappuccino](https://github.com/ashalkhakov/FreeCoreData-Cappuccino)
+(set up as its README says) and of
+[ODataKit](https://github.com/ashalkhakov/ODataKit), whose recorded
+exchanges the tests read, in the same directory as this one.
 
 ```sh
 Scripts/setup.sh        # links Foundation, CoreData and the tools from ../FreeCoreData-Cappuccino
