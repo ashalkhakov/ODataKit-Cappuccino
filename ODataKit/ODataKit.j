@@ -15,6 +15,7 @@
 @import "ODataClient.j"
 @import "ODataResourceIdentifier.j"
 @import "ODataSchema.j"
+@import "ODataRegex.j"
 @import "ODataExpression.j"
 @import "ODataPropertyMapper.j"
 @import "ODataQuery.j"

@@ -13,15 +13,11 @@
 @import "ODataError.j"
 @import "ODataExpression.j"
 @import "ODataApply.j"
+@import "ODataRegex.j"
 @import "ODataPropertyMapper.j"
 @import "ODataHierarchyPredicate.j"
 @import "ODataQuery.j"
 
-// LATER: ODataRegex
-@class ODataRegex
-@global ODataRegexLike
-@global ODataRegexMatches
-@global ODataRegexECMAScript
 // LATER: ODataFunctionExpression (ODataFunctionExpression.j, which has
 // ODataTheseExpression too). Each is asked for by name before it is named,
 // so this file loads without them.
@@ -780,9 +776,6 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
         why = @"needs a constant pattern";
     else if (ci && !like)
         why = @"cannot be case-insensitive: a regular expression cannot be lowercased safely";
-    // LATER: ODataRegex
-    else if (!CPClassFromString(@"ODataRegex"))
-        why = @"needs ODataRegex, which ODataKit for Cappuccino has not yet";
 
     var regex = nil;
 

@@ -20,11 +20,9 @@
 @import "../ODataKit/ODataError.j"
 @import "../ODataKit/ODataExpression.j"
 @import "../ODataKit/ODataPropertyMapper.j"
+@import "../ODataKit/ODataRegex.j"
 @import "../ODataKit/ODataPredicateTranslator.j"
 @import "OISCatalogModel.j"
-
-// LATER: ODataRegex
-@class ODataRegex
 
 @implementation ODataPredicateTranslatorTest : OJTestCase
 {
@@ -148,8 +146,10 @@
     [self assertParses:got];
 }
 
-// LATER: ODataRegex
-- (void)later_testPatternsAreMatchesPatternIn401
+// PORT: MATCHES is a RegExp with the flag s here (ODataRegex.j), so its "."
+// is any one character and its \d and \w are OData's; ICU's own syntax is
+// no pattern, or is refused.
+- (void)testPatternsAreMatchesPatternIn401
 {
     [_translator setVersion:@"4.01"];
 
@@ -159,21 +159,17 @@
     [self assertPredicate:@"name LIKE %@" filter:[CPString stringWithFormat:@"matchesPattern(ProductName, '^Ch%@*a%@$')", any, any] arguments:[@"Ch*a?"]];
     [self assertPredicate:@"name LIKE[c] %@" filter:[CPString stringWithFormat:@"matchesPattern(tolower(ProductName), '^o''b\\.%@*$')", any] arguments:[@"O'B.*"]];
     [self assertPredicate:@"name MATCHES %@" filter:@"matchesPattern(ProductName, '^C[a-z]+$')" arguments:[@"C[a-z]+"]];
-    [self assertPredicate:@"name MATCHES %@" filter:[CPString stringWithFormat:@"matchesPattern(ProductName, '^C%@\\.(?:x|y)$')", any] arguments:[@"\\AC.\\.(?:x|y)\\z"]];
+    [self assertPredicate:@"name MATCHES %@" filter:@"matchesPattern(ProductName, '^C[\\s\\S]\\.(?:x|y)$')" arguments:[@"^C.\\.(?:x|y)$"]];
+    [self assertPredicate:@"name MATCHES %@" filter:@"matchesPattern(ProductName, '^\\d+\\w$')" arguments:[@"\\d+\\w"]];
 
     var error = nil;
 
     [self assertNull:[_translator translatePredicate:[CPPredicate predicateWithFormat:@"name MATCHES[c] 'c.*'"] error:@ref(error)]];
     [self assert:ODataIncrementalStoreErrorUnsupportedPredicate equals:[error code]];
 
-    // What ICU and ECMAScript read differently is refused, not guessed: ^
-    // and $ where this platform's MATCHES has them at each line (Apple's,
-    // gnustep-base's with its fix), \d and \w (Unicode in ICU), inline
-    // flags, sets within sets.
-    var refusals = [@"\\d+", @"\\w+", @"(?i)chai", @"[[a-z]]"];
-
-    if ([ODataRegex matchesAnchorsMatchLines])
-        [refusals addObjectsFromArray:[@"^C.*", @"C.*$"]];
+    // What a RegExp and the tree say differently is refused, not guessed:
+    // back references, ICU's \A, and what is no RegExp at all.
+    var refusals = [@"(a)\\1", @"\\AC.*", @"(?i)chai", @"C++"];
 
     for (var i = 0; i < [refusals count]; i++)
     {
