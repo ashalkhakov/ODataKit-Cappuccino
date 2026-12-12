@@ -37,6 +37,14 @@ object is for, and what is not here yet.
   value goes to the coder, and `OISJSONText()` writes either as text.
 - **Bodies are strings**: an exchange's data, a request's body, a resource
   identifier's `data`, `$metadata`.
+- **An answer turns the run loop.** An answer comes from the network, not
+  from an event of the user's, and in a browser no one turns Cappuccino's
+  run loop for it; what the store's callers leave there (a context's
+  pending changes and their notification, a view's layout) would wait for
+  the next click. `ODataXHRTransport` turns it after each answer, as
+  `CPURLConnection` does for its own. It also leaves out the headers a
+  browser keeps to itself (`User-Agent`), which Chromium refuses with an
+  error in the console instead of an exception.
 - **XML is read here.** Cappuccino has no XML parser and the tests run
   under Node, which has no DOMParser: `OISXML.j` has a small reader, and
   an `OISXMLParser` with NSXMLParser's delegate methods.
@@ -49,7 +57,7 @@ object is for, and what is not here yet.
 | `ODataClient` | service provider | Sends a request with the configuration's headers and reports the response or the error to a target. Sends requests as one change set of a `$batch`, multipart or JSON, and reports a response a request, or the error of the one that failed. Makes a JSON request with its ETag. | configuration, transport, `ODataExchange`, `ODataBatchPart` |
 | `ODataBatchPart` | information holder | One HTTP message of a batch: a request or a response, its headers, body and Content-ID. `ODataBatch.j`'s functions write and read the bodies. | client |
 | `ODataExchange` | information holder | One request and what came of it; tells its target once. | transport, client |
-| `ODataXHRTransport` | interfacer | Starts an exchange over XMLHttpRequest and finishes it. Anything answering `-startExchange:` is a transport. | `ODataExchange` |
+| `ODataXHRTransport` | interfacer | Starts an exchange over XMLHttpRequest and finishes it. Knows which headers a browser keeps to itself, and leaves them out there. Turns the run loop after an answer. Anything answering `-startExchange:` is a transport. | `ODataExchange` |
 | `ODataConfiguration` | information holder | The service root, credentials, versions and options; signs a request. | client, schema's authorizations |
 | `ODataSchema` and its types | information holder | What `$metadata` declares: types, sets, keys, navigation, annotations, capabilities, authorizations. | `OISXMLParser` |
 | `ODataPropertyMapper` | service provider | Decides the wire name of an entity, attribute or relationship, an entity's key and set, and whether the model matches the schema. | model, schema, value coder |
@@ -60,6 +68,8 @@ object is for, and what is not here yet.
 | `ODataResourceIdentifier` | information holder | An entity's set and key; its canonical path; the reference object of an object ID. | value coder |
 
 Controllers are the application's; nothing here presents anything.
+`Examples/Catalog` is such an application, and its `README.md` says which
+of its objects does what.
 
 ## Not here yet
 
@@ -79,11 +89,12 @@ kept as `later_test…`.
   persistent history, tracing.
 - The service side (`ODataService`, `ODataPredicateBuilder`), which most of
   `ODataPredicatePairTest.j` needs.
-- `ODataXHRTransport` in a browser: `Scripts/live-check.sh` runs the store
-  against a running `ois-serve` over Node's XMLHttpRequest, which has no
-  CORS; a page on another origin than its service needs the service to
-  answer preflights, and `ois-serve` answers OPTIONS with 405 unless it is
-  given a CORS stage.
+- A page on another origin than its service: the service has to answer
+  the browser's preflights, and `ois-serve` answers OPTIONS with 405
+  unless it is given a CORS stage. `Examples/Catalog` runs in a browser on
+  its service's origin (its `serve.js` passes `/odata/` on), and
+  `Scripts/live-check.sh` runs the store against a running `ois-serve`
+  over Node's XMLHttpRequest, which has no CORS.
 - A translation of ODataKit's `ODataXMLTests.m`.
 
 ## Differences from ODataKit

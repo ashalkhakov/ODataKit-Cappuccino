@@ -48,6 +48,11 @@ Scripts/run-tests.sh        # every Tests/*Test.j; -v shows the failures
 Scripts/run-tests.sh -v Tests/ODataValueTest.j
 ```
 
+`Examples/Catalog` is the sample application, in a browser against a
+running `ois-serve`; `node Examples/Catalog/check.js` drives it in a
+headless Chromium (see its `README.md`). Run it after a change to the
+transport or the store's asynchronous side.
+
 The tests run under Node. ODataKit's recorded request/response pairs
 (`../ODataKit/Tests/Snapshots`) are read where they are, and
 `Tests/Fixtures/Catalog.momd` is ODataKit's `Examples/Catalog` model

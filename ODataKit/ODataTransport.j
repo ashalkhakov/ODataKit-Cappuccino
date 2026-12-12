@@ -377,6 +377,30 @@ ODataNormalizedControlInformation = function(json, /* CPString */ version)
 // (a media stream) is not carried.
 @implementation ODataXHRTransport : CPObject
 
+// Whether a browser keeps the header to itself: the forbidden request
+// headers of the Fetch standard, and User-Agent, which Chromium keeps
+// too. A browser does not throw when one is set: it leaves it out and
+// writes an error in its console, once a request.
++ (BOOL)browserKeepsHeader:(CPString)name
+{
+    var lower = [name lowercaseString];
+
+    if ([lower hasPrefix:@"proxy-"] || [lower hasPrefix:@"sec-"])
+        return YES;
+
+    return [[@"accept-charset", @"accept-encoding", @"access-control-request-headers", @"access-control-request-method",
+             @"connection", @"content-length", @"cookie", @"cookie2", @"date", @"dnt", @"expect", @"host", @"keep-alive",
+             @"origin", @"referer", @"set-cookie", @"te", @"trailer", @"transfer-encoding", @"upgrade", @"user-agent",
+             @"via"] containsObject:lower];
+}
+
+// Whether XMLHttpRequest is a browser's (under Node it is a package's,
+// which sends every header).
++ (BOOL)isInBrowser
+{
+    return typeof document !== "undefined" && typeof navigator !== "undefined" && typeof process === "undefined";
+}
+
 - (void)startExchange:(ODataExchange)exchange
 {
     var request = [exchange request],
@@ -384,6 +408,7 @@ ODataNormalizedControlInformation = function(json, /* CPString */ version)
         headers = [request allHTTPHeaderFields],
         names = [headers allKeys],
         body = [request HTTPBody],
+        inBrowser = [ODataXHRTransport isInBrowser],
         done = NO;
 
     var fail = function(/* CPString */ why)
@@ -397,6 +422,15 @@ ODataNormalizedControlInformation = function(json, /* CPString */ version)
         [exchange finish];
     };
 
+    // An answer is an event no one else turns the run loop for (as
+    // CPURLConnection does for its own): what the exchange's target left
+    // on it - a context's pending changes and their notification, a
+    // view's layout - would wait for the user's next event.
+    var turn = function()
+    {
+        [[CPRunLoop currentRunLoop] limitDateForMode:CPDefaultRunLoopMode];
+    };
+
     xhr.onreadystatechange = function()
     {
         if (xhr.readyState !== 4 || done)
@@ -404,7 +438,10 @@ ODataNormalizedControlInformation = function(json, /* CPString */ version)
 
         // No status: the request never got an answer.
         if (!xhr.status)
-            return fail(@"No answer from " + [[request URL] absoluteString]);
+        {
+            fail(@"No answer from " + [[request URL] absoluteString]);
+            return turn();
+        }
 
         done = YES;
         [exchange setData:xhr.responseText || @""];
@@ -413,11 +450,13 @@ ODataNormalizedControlInformation = function(json, /* CPString */ version)
                                                            HTTPVersion:@"HTTP/1.1"
                                                           headerFields:[CPHTTPURLResponse parseHTTPHeaders:xhr.getAllResponseHeaders()]]];
         [exchange finish];
+        turn();
     };
 
     xhr.ontimeout = function()
     {
         fail(@"The request to " + [[request URL] absoluteString] + @" timed out");
+        turn();
     };
 
     try
@@ -427,6 +466,9 @@ ODataNormalizedControlInformation = function(json, /* CPString */ version)
         for (var i = 0; i < names.length; i++)
         {
             // A browser keeps some headers to itself (User-Agent, Cookie).
+            if (inBrowser && [ODataXHRTransport browserKeepsHeader:names[i]])
+                continue;
+
             try
             {
                 xhr.setRequestHeader(names[i], [headers objectForKey:names[i]]);

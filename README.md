@@ -47,11 +47,22 @@ The model says how it maps to the service in its `userInfo` (`OData.entitySet`,
 `OData.key`, `OData.name`, …), as ODataKit's does; `Tests/Fixtures/Catalog.momd`
 is ODataKit's Catalog example compiled with FreeCoreData's `momc`.
 
+## A sample
+
+[Examples/Catalog](Examples/Catalog) is a Cappuccino application on it:
+categories and their products from a running service, searched, changed
+and saved in a browser.
+
+```sh
+Examples/Catalog/setup.sh && Examples/Catalog/run.sh    # then open http://127.0.0.1:8660/
+```
+
 ## Building and testing
 
 ```sh
 Scripts/setup.sh        # links Foundation, CoreData and the tools from ../FreeCoreData-Cappuccino
 Scripts/run-tests.sh    # every Tests/*Test.j under Node; -v shows the failures
+npx jake                # the framework for a browser, in Build/Release/ODataKit
 ```
 
 The tests run against ODataKit's recorded requests and responses
