@@ -4,6 +4,8 @@ A small application on ODataKit for Cappuccino: the categories and products
 of an OData service, in a browser. Nothing is kept in the page; every row
 comes from the service and every change goes to it.
 
+![Catalog in a browser](../../docs/images/catalog.png)
+
 ```sh
 Scripts/setup.sh                 # once, from the repository's root
 Examples/Catalog/setup.sh        # builds the frameworks, fills Frameworks/

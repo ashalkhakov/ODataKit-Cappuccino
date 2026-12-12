@@ -1,0 +1,53 @@
+name: Tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+# The checkouts lie side by side, as Scripts/setup.sh and the tests expect:
+# this repository, FreeCoreData for Cappuccino (the framework and the
+# tools), the Cappuccino fork it pins (Foundation), and ODataKit (the
+# recorded exchanges the tests read).
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ODataKit-Cappuccino
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ashalkhakov/FreeCoreData-Cappuccino
+          path: FreeCoreData-Cappuccino
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ashalkhakov/ODataKit
+          path: ODataKit
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - id: pin
+        run: echo "commit=$(cat FreeCoreData-Cappuccino/Cappuccino.pin)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ashalkhakov/cappuccino
+          ref: ${{ steps.pin.outputs.commit }}
+          path: Cappuccino-fork
+
+      - name: FreeCoreData for Cappuccino, with its Foundation
+        working-directory: FreeCoreData-Cappuccino
+        run: |
+          npm ci
+          Scripts/use-local-foundation.sh ../Cappuccino-fork
+
+      - name: Tests
+        working-directory: ODataKit-Cappuccino
+        run: |
+          Scripts/setup.sh
+          Scripts/run-tests.sh -v

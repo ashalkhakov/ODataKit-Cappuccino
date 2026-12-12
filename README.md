@@ -10,6 +10,8 @@ ETags sent as `If-Match` and a 412 reported as a save conflict; a save of
 several requests is one `$batch` change set, atomic at the service. The
 service's `$metadata` says what the model leaves unsaid.
 
+![Catalog, the sample application: categories and their products from an OData service](docs/images/catalog.png)
+
 ## Using it
 
 A browser cannot wait for the network, so the store is one that takes its
