@@ -30,6 +30,7 @@
 @import "ODataResourceIdentifier.j"
 @import "ODataSchema.j"
 @import "ODataExpression.j"
+@import "ODataApply.j"
 @import "ODataQueryBuilder.j"
 
 ODataIncrementalStoreType = @"ODataIncrementalStore";
@@ -194,6 +195,28 @@ function OISCastInContext(context)
     return (last.indexOf(".") !== -1 && last.charAt(0) !== "$" && last.indexOf("(") === -1) ? last : nil;
 }
 
+/* What -fetchRemoteChangesWithCompletionHandler: knows of one entity set:
+   its rows as last read (object ID -> row; CPNull for one this store wrote
+   since, whose row it has not seen), and the delta link to read the next
+   changes from, where the service gave one. */
+@implementation OISTracking : CPObject
+{
+    CDValueMap _rows @accessors(property=rows);
+    CPURL      _deltaLink @accessors(property=deltaLink);
+}
+
+- (id)init
+{
+    if (self = [super init])
+        _rows = [CDValueMap map];
+
+    return self;
+}
+
+@end
+
+// LATER: batch updates and deletes (OISBatchUpdateResult, OISBatchDeleteResult).
+
 /* A plain JavaScript object answers no message. */
 function OISIsPending(value)
 {
@@ -205,9 +228,209 @@ function OISRefused(value)
     return value === NO;
 }
 
+/* Port only: whether an annotation's value is a record (a CPDictionary: a
+   plain JavaScript object answers no message). */
+function OISIsRecord(value)
+{
+    return value != nil && value.isa !== undefined && [value isKindOfClass:[CPDictionary class]];
+}
+
+/* The property paths a record's member lists ({"$PropertyPath": "Name"}). */
+function OISPropertyPaths(record, member)
+{
+    var paths = [],
+        list = OISIsRecord(record) ? [record objectForKey:member] : nil;
+
+    if (!Array.isArray(list))
+        return paths;
+
+    for (var index = 0; index < list.length; index++)
+    {
+        var item = list[index],
+            path = OISIsRecord(item) ? ([item objectForKey:@"$PropertyPath"] || [item objectForKey:@"$NavigationPropertyPath"]) : item;
+
+        if (typeof path === "string" && paths.indexOf(path) === -1)
+            paths.push(path);
+    }
+
+    return paths;
+}
+
+/* The key paths a predicate uses, from the fetched entity. */
+function OISCollectKeyPaths(predicate, into)
+{
+    if ([predicate isKindOfClass:[CPCompoundPredicate class]])
+    {
+        var subpredicates = [predicate subpredicates];
+
+        for (var index = 0; index < subpredicates.length; index++)
+            OISCollectKeyPaths(subpredicates[index], into);
+    }
+    else if ([predicate isKindOfClass:[CPComparisonPredicate class]])
+    {
+        var sides = [[predicate leftExpression], [predicate rightExpression]];
+
+        for (var index = 0; index < sides.length; index++)
+            if ([sides[index] expressionType] === CPKeyPathExpressionType && into.indexOf([sides[index] keyPath]) === -1)
+                into.push([sides[index] keyPath]);
+    }
+}
+
 function OISIsObject(json)
 {
     return json !== null && json !== undefined && typeof json === "object" && !Array.isArray(json);
+}
+
+/* Port only: whether two JSON values are the same (NSObject's -isEqual:,
+   of what NSJSONSerialization makes). */
+function OISSameJSON(a, b)
+{
+    if (a === b)
+        return YES;
+
+    if (Array.isArray(a))
+    {
+        if (!Array.isArray(b) || a.length !== b.length)
+            return NO;
+
+        for (var index = 0; index < a.length; index++)
+            if (!OISSameJSON(a[index], b[index]))
+                return NO;
+
+        return YES;
+    }
+
+    if (OISIsObject(a))
+    {
+        if (!OISIsObject(b) || Array.isArray(b))
+            return NO;
+
+        var names = Object.keys(a);
+
+        if (names.length !== Object.keys(b).length)
+            return NO;
+
+        for (var index = 0; index < names.length; index++)
+            if (!b.hasOwnProperty(names[index]) || !OISSameJSON(a[names[index]], b[names[index]]))
+                return NO;
+
+        return YES;
+    }
+
+    return NO;
+}
+
+/* Port only: a text without its percent escapes; as it is when they are
+   not ones. */
+function OISWithoutPercentEncoding(text)
+{
+    try
+    {
+        return decodeURIComponent(text);
+    }
+    catch (exception)
+    {
+        return text;
+    }
+}
+
+/* Port only: what follows the last '/' of a text. */
+/* Rows compared without their control information, which changes with
+   every read (a context, a session in a link) though the entity does not. */
+function OISSameRow(a, b)
+{
+    var plain = function(row)
+    {
+        var out = {};
+
+        for (var key in row)
+            if (row.hasOwnProperty(key) && (key.charAt(0) !== "@" || key === "@odata.etag"))
+                out[key] = row[key];
+
+        return out;
+    };
+
+    return OISSameJSON(plain(a), plain(b));
+}
+
+function OISLastPathComponent(text)
+{
+    var trimmed = (text || @"").replace(/\/+$/, "");
+
+    return trimmed.substring(trimmed.lastIndexOf("/") + 1);
+}
+
+/* A key path grouped by or fetched: given as a string, a property, or as
+   Apple's Core Data passes a string on, an expression description of it. */
+function OISKeyPathOf(property)
+{
+    if (typeof property === "string")
+        return property;
+
+    if (property == nil || property.isa === undefined)
+        return nil;
+
+    if ([property isKindOfClass:[CPExpressionDescription class]])
+    {
+        var e = [property expression];
+
+        return ([e expressionType] === CPKeyPathExpressionType) ? [e keyPath] : nil;
+    }
+
+    if ([property isKindOfClass:[CPPropertyDescription class]])
+        return [property name];
+
+    return nil;
+}
+
+/* An aggregate (sum:, min:, max:, average:, count:), as against a value
+   computed from each row. */
+function OISIsAggregate(description)
+{
+    var e = [description expression];
+
+    return [e expressionType] === CPFunctionExpressionType && [@"sum:", @"min:", @"max:", @"average:", @"count:"].indexOf([e function]) !== -1;
+}
+
+/* The attribute a key path ends at, through to-one relationships. */
+function OISAttributeAtKeyPath(entity, keyPath)
+{
+    var parts = keyPath.split("."),
+        at = entity;
+
+    for (var index = 0; index + 1 < parts.length; index++)
+    {
+        var rel = [[at relationshipsByName] objectForKey:parts[index]];
+
+        if (rel == nil || [rel isToMany])
+            return nil;
+
+        at = [rel destinationEntity];
+    }
+
+    return [[at attributesByName] objectForKey:parts[parts.length - 1]];
+}
+
+/* Sets value at a key path in nested dictionaries. */
+function OISSetKeyPath(row, keyPath, value)
+{
+    var parts = keyPath.split("."),
+        at = row;
+
+    for (var index = 0; index + 1 < parts.length; index++)
+    {
+        var inner = [at objectForKey:parts[index]];
+
+        if (inner == nil || inner.isa === undefined || ![inner isKindOfClass:[CPDictionary class]])
+        {
+            inner = @{};
+            [at setObject:inner forKey:parts[index]];
+        }
+
+        at = inner;
+    }
+
+    [at setObject:(value != nil) ? value : [CPNull null] forKey:parts[parts.length - 1]];
 }
 
 @implementation ODataIncrementalStore : CPIncrementalStore
@@ -225,6 +448,10 @@ function OISIsObject(json)
     CDValueMap          _deferred;    /* object ID -> [relationship name] */
     CDValueMap          _editLinks;
     CPArray             _unposted;    /* temporary IDs a save has yet to post */
+    CDValueMap          _streams;     /* object ID -> {stream name ("" media): what its row said of it} */
+    CDValueMap          _streamFiles; /* object ID -> {stream name: {data, etag, type}} downloaded */
+    JSObject            _tracking;    /* entity name -> OISTracking, for -fetchRemoteChangesWithCompletionHandler: */
+    CDValueMap          _kept;        /* object ID -> {property name: what the service does not serve (OData.served NO), as saved} */
 
     /* Port only. */
     CDValueMap          _related;     /* object ID -> {relationship: object ID or CPNull}, to-ones asked for */
@@ -291,6 +518,10 @@ function OISIsObject(json)
     _versions = [CDValueMap map];
     _deferred = [CDValueMap map];
     _editLinks = [CDValueMap map];
+    _streams = [CDValueMap map];
+    _streamFiles = [CDValueMap map];
+    _tracking = {};
+    _kept = [CDValueMap map];
     _metadataProblems = [];
     _related = [CDValueMap map];
     _answers = [];
@@ -605,7 +836,8 @@ function OISIsObject(json)
             return nil;
         }
 
-        // LATER: what is not served (OData.served NO) is not kept (-keepWhatIsNotServedOf:).
+        /* Port only: what the save gives properties the service does not
+           serve is kept when the save is prepared (-_prepareSave:...). */
         return [self executeSave:request error:error];
     }
 
@@ -623,14 +855,135 @@ function OISIsObject(json)
     return [_nodeCache objectForKey:objectID];
 }
 
-// LATER: -keepWhatIsNotServedOf:, -keepInCachedNodeOf: (OData.served NO).
+/* Port only: what a save gives properties the service does not serve
+   (OData.served NO), as the objects are when the save is asked for:
+   [object, property, value], a relationship's value as its objects. */
+- (CPArray)_whatIsNotServedOf:(CPSaveChangesRequest)save
+{
+    var changed = ([[save insertedObjects] allObjects] || []).concat([[save updatedObjects] allObjects] || []),
+        found = [];
+
+    for (var index = 0; index < changed.length; index++)
+    {
+        var object = changed[index],
+            properties = [[object entity] properties];
+
+        for (var each = 0; each < properties.length; each++)
+        {
+            var property = properties[each];
+
+            if ([property isTransient] || [_mapper servesProperty:property])
+                continue;
+
+            var value = [object valueForKey:[property name]];
+
+            if ([property isKindOfClass:[CPRelationshipDescription class]] && [property isToMany])
+                value = [value allObjects] || [];
+
+            found.push([object, property, value]);
+        }
+    }
+
+    return found;
+}
+
+/* What a save gives properties the service does not serve (OData.served
+   NO): kept here, as saved, for as long as the store is open -- an
+   attribute's value, a relationship's object IDs.  (Port only: `found` is
+   -_whatIsNotServedOf:'s, taken when the save was asked for; kept once
+   the save is made, its new objects having their keys by then.) */
+- (void)keepWhatIsNotServedOf:(CPSaveChangesRequest)save found:(CPArray)found
+{
+    var changed = [],
+        index;
+
+    for (index = 0; index < found.length; index++)
+    {
+        var object = found[index][0],
+            property = found[index][1],
+            value = found[index][2],
+            objectID = [self _identityOf:object];
+
+        if ([property isKindOfClass:[CPRelationshipDescription class]])
+        {
+            if ([property isToMany])
+            {
+                var ids = [];
+
+                for (var each = 0; each < value.length; each++)
+                    ids.push([self _identityOf:value[each]]);
+
+                value = ids;
+            }
+            else
+                value = (value != nil) ? [self _identityOf:value] : nil;
+        }
+
+        var kept = [_kept objectForKey:objectID];
+
+        if (kept == nil)
+        {
+            kept = {};
+            [_kept setObject:kept forKey:objectID];
+        }
+
+        kept[[property name]] = (value != nil) ? value : [CPNull null];
+
+        if (changed.indexOf(objectID) === -1)
+            changed.push(objectID);
+    }
+
+    for (index = 0; index < changed.length; index++)
+        [self keepInCachedNodeOf:changed[index]];
+
+    var deleted = [[save deletedObjects] allObjects] || [];
+
+    for (index = 0; index < deleted.length; index++)
+        [_kept removeObjectForKey:[deleted[index] objectID]];
+}
+
+/* The row kept for an object, with what it keeps of its own: a save that
+   changes only that sends nothing, and the row would say otherwise. */
+- (void)keepInCachedNodeOf:(CPManagedObjectID)objectID
+{
+    var node = [_nodeCache objectForKey:objectID],
+        kept = [_kept objectForKey:objectID];
+
+    if (node == nil || kept == nil || !Object.keys(kept).length)
+        return;
+
+    var values = @{},
+        properties = [[objectID entity] properties];
+
+    for (var index = 0; index < properties.length; index++)
+    {
+        var property = properties[index];
+
+        if ([property isKindOfClass:[CPRelationshipDescription class]] && [property isToMany])
+            continue;
+
+        var value = kept.hasOwnProperty([property name]) ? kept[[property name]] : [node valueForPropertyDescription:property];
+
+        if (value == nil || (value === [CPNull null] && [property isKindOfClass:[CPAttributeDescription class]]))
+            continue;
+
+        [values setObject:value forKey:[property name]];
+    }
+
+    [node updateWithValues:values version:[node version]];
+}
 
 - (id)newValueForRelationship:(CPRelationshipDescription)relationship forObjectWithID:(CPManagedObjectID)objectID withContext:(CPManagedObjectContext)context error:(@ref)error
 {
     if (![_mapper servesProperty:relationship])
     {
-        /* Not the service's: nothing, here (what a save gave it is not kept). */
-        return [relationship isToMany] ? [] : [CPNull null];
+        /* Not the service's: what was saved here, if anything. */
+        var kept = ([_kept objectForKey:objectID] || {})[[relationship name]];
+
+        if ([relationship isToMany])
+            return Array.isArray(kept) ? kept.slice() : [];
+
+        return (kept != nil) ? kept : [CPNull null];
     }
 
     if ([relationship isToMany])
@@ -914,10 +1267,190 @@ function OISIsObject(json)
     return order;
 }
 
-// LATER: Core.Messages (-noteMessagesIn:URL:objectID:, -noteMessagesOf:operation:).
-// LATER: capabilities (-capability:forEntity:, -notAllowed:entity:term:, -sendableFetch:...,
-// -checkCapabilitiesOf:change:error:, -unwritablePropertiesOf:insert:): what the
-// service's Capabilities say is not asked yet, so everything is allowed.
+/* --- messages --------------------------------------------------------- */
+
+/* Core.Messages in a JSON body, as a notification. */
+- (void)noteMessagesIn:(id)json URL:(CPURL)url objectID:(CPManagedObjectID)objectID
+{
+    var messages = [ODataMessage messagesInJSON:json];
+
+    if (messages == nil)
+        return;
+
+    var info = @{};
+
+    [info setObject:messages forKey:ODataMessagesKey];
+
+    if (url != nil)
+        [info setObject:url forKey:ODataMessagesURLKey];
+
+    if (objectID != nil)
+        [info setObject:objectID forKey:ODataMessagesObjectIDKey];
+
+    [[CPNotificationCenter defaultCenter] postNotificationName:ODataIncrementalStoreDidReceiveMessagesNotification object:self userInfo:info];
+}
+
+- (void)noteMessagesOf:(ODataHTTPResponse)response operation:(JSObject)operation
+{
+    if (response == nil || ![[response data] length])
+        return;
+
+    [self noteMessagesIn:[response JSONWithError:nil] URL:(operation.request != nil) ? [operation.request URL] : nil objectID:operation.objectID];
+}
+
+/* --- capabilities ----------------------------------------------------- */
+
+/* What the service's Capabilities say of an entity's set: a term's value
+   there, or the container's. */
+- (id)capability:(CPString)term forEntity:(CPEntityDescription)entity
+{
+    var root = entity;
+
+    while ([root superentity] != nil)
+        root = [root superentity];
+
+    return [_schema capability:term forEntitySet:[_mapper entitySetForEntity:root]];
+}
+
+- (CPError)notAllowed:(CPString)what entity:(CPEntityDescription)entity term:(CPString)term
+{
+    return OISError(ODataIncrementalStoreErrorNotAllowedByService,
+        [CPString stringWithFormat:@"%@: the service does not %@ (Capabilities.%@)", [entity name], what, term]);
+}
+
+/* The fetch to send, as the service's Capabilities let it be sent; what it
+   does not do is done here after: sorting, then skipping, then the limit
+   (sortLocally, and a nonzero skip or limit). A filter it cannot take is
+   an error: evaluating it here would read every row. */
+- (CPFetchRequest)sendableFetch:(CPFetchRequest)fetch entity:(CPEntityDescription)entity sortLocally:(@ref)sortLocally skip:(@ref)skip limit:(@ref)limit count:(@ref)countLocally error:(@ref)error
+{
+    @deref(sortLocally) = NO;
+    @deref(skip) = 0;
+    @deref(limit) = 0;
+    @deref(countLocally) = NO;
+
+    if (_schema == nil)
+        return fetch;
+
+    var sent = [fetch copy],
+        filtering = [self capability:@"Capabilities.FilterRestrictions" forEntity:entity],
+        index;
+
+    if (OISIsRecord(filtering))
+    {
+        if ([fetch predicate] != nil && OISRefused([filtering objectForKey:@"Filterable"]))
+        {
+            if (error)
+                @deref(error) = [self notAllowed:@"filter" entity:entity term:@"FilterRestrictions"];
+
+            return nil;
+        }
+
+        if ([fetch predicate] == nil && [filtering objectForKey:@"RequiresFilter"] === YES)
+        {
+            if (error)
+                @deref(error) = [self notAllowed:@"list every row: give a predicate" entity:entity term:@"FilterRestrictions"];
+
+            return nil;
+        }
+
+        var forbidden = OISPropertyPaths(filtering, @"NonFilterableProperties"),
+            used = [],
+            usedWire = [];
+
+        if ([fetch predicate] != nil)
+            OISCollectKeyPaths([fetch predicate], used);
+
+        for (index = 0; index < used.length; index++)
+        {
+            var wire = [_mapper propertyPathForKeyPath:used[index] entity:entity],
+                first = wire.split("/")[0];
+
+            if (forbidden.indexOf(wire) !== -1 || forbidden.indexOf(first) !== -1)
+            {
+                if (error)
+                    @deref(error) = [self notAllowed:[CPString stringWithFormat:@"filter by %@", wire] entity:entity term:@"FilterRestrictions"];
+
+                return nil;
+            }
+
+            usedWire.push(wire);
+        }
+
+        var required = OISPropertyPaths(filtering, @"RequiredProperties");
+
+        for (index = 0; index < required.length; index++)
+            if (usedWire.indexOf(required[index]) === -1)
+            {
+                if (error)
+                    @deref(error) = [self notAllowed:[CPString stringWithFormat:@"list rows without a filter on %@", required[index]] entity:entity term:@"FilterRestrictions"];
+
+                return nil;
+            }
+    }
+
+    if ([fetch resultType] === CPCountResultType)
+    {
+        var counting = [self capability:@"Capabilities.CountRestrictions" forEntity:entity];
+
+        if (OISIsRecord(counting) && OISRefused([counting objectForKey:@"Countable"]))
+        {
+            /* Counted here: the keys of the rows. */
+            @deref(countLocally) = YES;
+            [sent setResultType:CPManagedObjectIDResultType];
+        }
+    }
+
+    var sorting = [self capability:@"Capabilities.SortRestrictions" forEntity:entity],
+        descriptors = [fetch sortDescriptors] || [],
+        local = NO;
+
+    if (descriptors.length && OISIsRecord(sorting))
+    {
+        var unsortable = OISPropertyPaths(sorting, @"NonSortableProperties");
+
+        local = OISRefused([sorting objectForKey:@"Sortable"]);
+
+        for (index = 0; index < descriptors.length; index++)
+            if ([descriptors[index] key] != nil && unsortable.indexOf([_mapper propertyPathForKeyPath:[descriptors[index] key] entity:entity]) !== -1)
+                local = YES;
+
+        if (local)
+        {
+            @deref(sortLocally) = YES;
+            [sent setSortDescriptors:nil];
+        }
+    }
+
+    var top = !OISRefused([self capability:@"Capabilities.TopSupported" forEntity:entity]),
+        skipping = !OISRefused([self capability:@"Capabilities.SkipSupported" forEntity:entity]),
+        offset = [fetch fetchOffset] || 0,
+        most = [fetch fetchLimit] || 0;
+
+    /* Sorted here, every row is needed before the skip and the limit. */
+    if (local || !skipping || (!top && offset))
+    {
+        @deref(skip) = offset;
+        @deref(limit) = most;
+        [sent setFetchOffset:0];
+        [sent setFetchLimit:0];
+
+        if (!local && top && most)
+            [sent setFetchLimit:offset + most];
+    }
+    else if (!top)
+    {
+        @deref(limit) = most;
+        [sent setFetchLimit:0];
+    }
+
+    var select = [self capability:@"Capabilities.SelectSupport" forEntity:entity];
+
+    if (OISIsRecord(select) && OISRefused([select objectForKey:@"Supported"]))
+        [sent setPropertiesToFetch:nil];
+
+    return sent;
+}
 
 /* Sorted, skipped and limited here, as the service would have. */
 - (CPArray)finishLocally:(CPArray)results sort:(CPArray)sort skip:(CPUInteger)skip limit:(CPUInteger)limit context:(CPManagedObjectContext)context
@@ -947,6 +1480,40 @@ function OISIsObject(json)
 
     return results;
 }
+
+/* A change the service's Capabilities refuse, before anything is sent. */
+- (BOOL)checkCapabilitiesOf:(CPManagedObject)object change:(CPString)change error:(@ref)error
+{
+    if (_schema == nil)
+        return YES;
+
+    var term = [CPString stringWithFormat:@"Capabilities.%@Restrictions", change],
+        restrictions = [self capability:term forEntity:[object entity]],
+        member = (change === @"Insert") ? @"Insertable" : ((change === @"Update") ? @"Updatable" : @"Deletable");
+
+    if (OISIsRecord(restrictions) && OISRefused([restrictions objectForKey:member]))
+    {
+        if (error)
+            @deref(error) = [self notAllowed:[change lowercaseString] entity:[object entity] term:change + @"Restrictions"];
+
+        return NO;
+    }
+
+    return YES;
+}
+
+/* Properties a POST (or a PATCH) is not to carry: Non*Properties. */
+- (CPArray)unwritablePropertiesOf:(CPEntityDescription)entity insert:(BOOL)insert
+{
+    if (_schema == nil)
+        return [];
+
+    var restrictions = [self capability:insert ? @"Capabilities.InsertRestrictions" : @"Capabilities.UpdateRestrictions" forEntity:entity];
+
+    return OISPropertyPaths(restrictions, insert ? @"NonInsertableProperties" : @"NonUpdatableProperties");
+}
+
+/* --- fetch / save ----------------------------------------------------- */
 
 - (ODataQueryBuilder)builder
 {
@@ -981,6 +1548,10 @@ function OISIsObject(json)
             return nil;
 
         [self cacheNodeForObjectID:oid entity:[oid entity] payload:rows[index] error:nil];
+
+        if (url != nil)
+            [self noteMessagesIn:rows[index] URL:url objectID:oid];
+
         objectIDs.push(oid);
     }
 
@@ -993,55 +1564,105 @@ function OISIsObject(json)
    it lays pending changes over the answer. */
 - (CPString)_signatureOfFetch:(CPFetchRequest)fetch entity:(CPEntityDescription)entity
 {
-    var predicate = [fetch predicate];
+    var predicate = [fetch predicate],
+        signature = [entity name] + "\n" + ((predicate != nil) ? [predicate predicateFormat] : "") + "\n" + ([fetch includesSubentities] ? "1" : "0");
 
-    return [entity name] + "\n" + ((predicate != nil) ? [predicate predicateFormat] : "") + "\n" + ([fetch includesSubentities] ? "1" : "0");
+    /* Rows are of what was asked of them. */
+    if ([fetch resultType] === CPDictionaryResultType)
+    {
+        var names = function(properties)
+        {
+            var out = [];
+
+            for (var index = 0; index < [properties count]; index++)
+                out.push(OISKeyPathOf(properties[index]) || [properties[index] name] + @"=" + [[properties[index] expression] description]);
+
+            return out.join(@",");
+        };
+
+        signature += "\n" + names([fetch propertiesToFetch]) + "\n" + names([fetch propertiesToGroupBy]) + "\n" +
+                     (([fetch havingPredicate] != nil) ? [[fetch havingPredicate] predicateFormat] : "");
+    }
+
+    return signature;
 }
 
 /* Port only: ODataKit's -executeFetch:context:error: as far as it asks the
    service; what it read is kept as the fetch's answer. */
 - (void)_prepareFetch:(CPFetchRequest)fetch context:(CPManagedObjectContext)context then:(Function)handler
 {
-    var entity = [self resolvedEntity:fetch],
-        error = nil;
+    var entity = [self resolvedEntity:fetch];
 
     if (entity == nil)
         return handler(OISError(ODataIncrementalStoreErrorMissingEntitySet, [fetch entityName] || @"Unknown"));
 
-    // LATER: grouping and aggregating ($apply), $compute.
-
     /* Pending changes are laid over every saved row the fetch finds, and
        its window taken of that: with changes pending, the rows up to the
        window's end are read; without, the window alone. */
-    var sent = [fetch copy],
+    var asked = [fetch copy],
         offset = [fetch fetchOffset] || 0,
         limit = [fetch fetchLimit] || 0,
         whole = offset > 0 && [fetch includesPendingChanges] && [fetch resultType] !== CPDictionaryResultType &&
                 [fetch resultType] !== CPCountResultType && [context hasChanges];
 
-    [sent setEntity:entity];
+    [asked setEntity:entity];
 
     if (whole)
     {
-        [sent setFetchOffset:0];
-        [sent setFetchLimit:limit ? offset + limit : 0];
+        [asked setFetchOffset:0];
+        [asked setFetchLimit:limit ? offset + limit : 0];
     }
 
+    var answer = { request: fetch, signature: [self _signatureOfFetch:fetch entity:entity], offset: whole ? 0 : offset };
+
+    [self _read:asked entity:entity context:context then:function(found, error)
+    {
+        if (found == nil)
+            return handler(error);
+
+        answer.count = found.count;
+        answer.rows = found.rows;
+        answer.objectIDs = found.objectIDs;
+        [self _keepAnswer:answer];
+        handler(nil);
+    }];
+}
+
+/* Port only: -executeFetch:context:error: itself, answered later:
+   handler(found, error), found being {count}, {rows} (dictionaries) or
+   {objectIDs}. */
+- (void)_read:(CPFetchRequest)original entity:(CPEntityDescription)entity context:(CPManagedObjectContext)context then:(Function)handler
+{
+    if ([original resultType] === CPDictionaryResultType && [self aggregates:original])
+        return [self executeAggregateFetch:original entity:entity context:context then:handler];
+
+    if ([original resultType] === CPDictionaryResultType && [self computes:original] && ![self sendsComputeForEntity:entity])
+        return [self executeComputedFetchHere:original entity:entity context:context then:handler];
+
+    var sortLocally = NO,
+        countLocally = NO,
+        skip = 0,
+        limit = 0,
+        error = nil,
+        fetch = [self sendableFetch:original entity:entity sortLocally:@ref(sortLocally) skip:@ref(skip) limit:@ref(limit) count:@ref(countLocally) error:@ref(error)];
+
+    if (fetch == nil)
+        return handler(nil, error);
+
     /* The fetch, typed: what the service is asked. */
-    var options = [_builder optionsForFetch:sent entity:entity error:@ref(error)];
+    var options = [_builder optionsForFetch:fetch entity:entity error:@ref(error)];
 
     if (options == nil)
-        return handler(error);
+        return handler(nil, error);
 
-    var set = [_mapper collectionPathForEntity:entity],
-        answer = { request: fetch, signature: [self _signatureOfFetch:fetch entity:entity], offset: whole ? 0 : offset };
+    var set = [_mapper collectionPathForEntity:entity];
 
     if ([fetch resultType] === CPCountResultType)
     {
         var url = [_builder URLForPath:set + @"/$count" options:options error:@ref(error)];
 
         if (url == nil)
-            return handler(error);
+            return handler(nil, error);
 
         var request = [CPURLRequest requestWithURL:url];
 
@@ -1051,32 +1672,29 @@ function OISIsObject(json)
         [self _send:request then:function(response, sendError)
         {
             if (response == nil)
-                return handler(sendError);
+                return handler(nil, sendError);
 
-            answer.count = parseInt([response data], 10) || 0;
-            [self _keepAnswer:answer];
-            handler(nil);
+            handler({ count: parseInt([response data], 10) || 0 }, nil);
         }];
 
         return;
     }
 
-    [self _rowsForPath:set options:options limit:[sent fetchLimit] pageSize:[fetch fetchBatchSize] then:function(rows, url, rowsError)
+    [self _rowsForPath:set options:options limit:[fetch fetchLimit] pageSize:[fetch fetchBatchSize] then:function(rows, url, rowsError)
     {
         if (rows == nil)
-            return handler(rowsError);
+            return handler(nil, rowsError);
+
+        var sort = sortLocally ? [original sortDescriptors] : nil;
 
         if ([fetch resultType] === CPDictionaryResultType)
         {
             var dicts = [];
 
             for (var index = 0; index < rows.length; index++)
-                dicts.push([self dictionaryFromPayload:rows[index] entity:entity properties:[fetch propertiesToFetch]]);
+                dicts.push([self dictionaryFromPayload:rows[index] entity:entity properties:[original propertiesToFetch]]);
 
-            answer.rows = dicts;
-            [self _keepAnswer:answer];
-
-            return handler(nil);
+            return handler({ rows: [self finishLocally:dicts sort:sort skip:skip limit:limit context:context] }, nil);
         }
 
         /* Every row is a whole entity, so it is cached whether or not the
@@ -1085,7 +1703,7 @@ function OISIsObject(json)
             kept = [self objectIDsForRows:rows entity:entity URL:url error:@ref(idError)];
 
         if (kept == nil)
-            return handler(idError);
+            return handler(nil, idError);
 
         var objectIDs = [];
 
@@ -1099,9 +1717,9 @@ function OISIsObject(json)
             objectIDs.push(kept[index]);
         }
 
-        answer.objectIDs = objectIDs;
-        [self _keepAnswer:answer];
-        handler(nil);
+        var identifiers = [self finishLocally:objectIDs sort:sort skip:skip limit:limit context:context];
+
+        handler(countLocally ? { count: identifiers.length } : { objectIDs: identifiers }, nil);
     }];
 }
 
@@ -1247,15 +1865,721 @@ function OISIsObject(json)
     return objects;
 }
 
-// LATER: grouping and aggregating (-aggregates:, -computes:, -planAggregateFetch:...,
-// -executeAggregateFetch:..., -URLForFetchRequest:error:).
+/* --- grouping and aggregating ------------------------------------------ */
+
+/* A dictionary fetch that groups (propertiesToGroupBy) or aggregates (a
+   CPExpressionDescription of sum:, min:, max:, average:, count:). */
+- (BOOL)aggregates:(CPFetchRequest)fetch
+{
+    if ([[fetch propertiesToGroupBy] count])
+        return YES;
+
+    var properties = [fetch propertiesToFetch] || [];
+
+    for (var index = 0; index < properties.length; index++)
+        if ([properties[index] isKindOfClass:[CPExpressionDescription class]] && !OISKeyPathOf(properties[index]) && OISIsAggregate(properties[index]))
+            return YES;
+
+    return NO;
+}
+
+/* Values computed from each row (unitPrice * 2), not grouped. */
+- (BOOL)computes:(CPFetchRequest)fetch
+{
+    var properties = [fetch propertiesToFetch] || [];
+
+    for (var index = 0; index < properties.length; index++)
+        if ([properties[index] isKindOfClass:[CPExpressionDescription class]] && !OISKeyPathOf(properties[index]) && !OISIsAggregate(properties[index]))
+            return YES;
+
+    return NO;
+}
+
+/* $compute: 4.01, where the service does not say it has none
+   (Capabilities.SelectSupport/ComputeSupported). */
+- (BOOL)sendsComputeForEntity:(CPEntityDescription)entity
+{
+    if ([[_client configuration] version] !== @"4.01")
+        return NO;
+
+    var support = [self capability:@"Capabilities.SelectSupport" forEntity:entity];
+
+    return !(OISIsRecord(support) && OISRefused([support objectForKey:@"ComputeSupported"]));
+}
+
+/* Whether a dictionary fetch names a dynamic property (dynamicProperties.Size),
+   which $select can ask for by its name. */
+- (BOOL)selectsDynamicProperties:(CPFetchRequest)fetch
+{
+    var entity = [self resolvedEntity:fetch],
+        properties = [fetch propertiesToFetch] || [];
+
+    for (var index = 0; index < properties.length; index++)
+    {
+        var property = properties[index],
+            path = (typeof property === "string") ? property : ([property isKindOfClass:[CPExpressionDescription class]] ? OISKeyPathOf(property) : nil),
+            parts = (path != nil) ? path.split(".") : [];
+
+        if (parts.length > 1 && [_mapper attributeHoldsDynamicProperties:[[entity attributesByName] objectForKey:parts[0]]])
+            return YES;
+    }
+
+    return NO;
+}
+
+/* FreeCoreData shapes grouped, aggregated and computed dictionary fetches
+   itself unless the store says it does; this one does, and those that
+   name a dynamic property, which $select asks the service for. */
+- (BOOL)_canShapeDictionaryRequest:(CPFetchRequest)request
+{
+    return [self aggregates:request] || [self computes:request] || [self selectsDynamicProperties:request];
+}
+
+/* Where the service computes nothing: the rows, and each value computed
+   here from its object.  (Port only: handler({rows}, error).) */
+- (void)executeComputedFetchHere:(CPFetchRequest)fetch entity:(CPEntityDescription)entity context:(CPManagedObjectContext)context then:(Function)handler
+{
+    var rows = [fetch copy];
+
+    [rows setEntity:entity];
+    [rows setResultType:CPManagedObjectIDResultType];
+    [rows setPropertiesToFetch:nil];
+
+    if (context == nil)
+        return handler(nil, OISError(ODataIncrementalStoreErrorUnsupportedRequest, @"A value computed here is computed of a context's object"));
+
+    [self _read:rows entity:entity context:context then:function(found, error)
+    {
+        if (found == nil)
+            return handler(nil, error);
+
+        var out = [],
+            properties = [fetch propertiesToFetch] || [];
+
+        for (var index = 0; index < found.objectIDs.length; index++)
+        {
+            var object = [context objectWithID:found.objectIDs[index]],
+                row = @{};
+
+            for (var each = 0; each < properties.length; each++)
+            {
+                /* An attribute, a key path, or an expression to evaluate. */
+                var property = properties[each],
+                    keyPath = OISKeyPathOf(property),
+                    value = nil;
+
+                try
+                {
+                    value = (keyPath != nil) ? [object valueForKeyPath:keyPath] : [[property expression] expressionValueWithObject:object context:nil];
+                }
+                catch (exception)
+                {
+                    value = nil;   /* a null operand */
+                }
+
+                /* PORT: arithmetic on nil is NaN here, where Cocoa's raises. */
+                if (typeof value === "number" && isNaN(value))
+                    value = nil;
+
+                var name = (typeof property === "string") ? property : [property name];
+
+                if (value != nil && value !== [CPNull null])
+                    [row setObject:value forKey:name];
+            }
+
+            out.push(row);
+        }
+
+        handler({ rows: out }, nil);
+    }];
+}
+
+/* Rows grouped and aggregated (Data Aggregation): by $apply where the
+   service says it has it (Aggregation.ApplySupported), else here over the
+   rows it sends. havingPredicate, the sort, the offset and the limit
+   follow the grouping in $apply as far as the service can take them
+   (stepsAfterGrouping:), and are applied here otherwise. Keys are as Core
+   Data's: the grouped key paths (category.name) and the expressions' names. */
+/* What a grouping fetch asks, by key path: the grouped key paths, the
+   aggregates as Core Data's key paths name them (local) and as the wire
+   does, what each row gives, and the aggregates' result types and
+   attributes. NO, with the reason, for one that cannot be done. */
+- (BOOL)planAggregateFetch:(CPFetchRequest)fetch entity:(CPEntityDescription)entity keyPaths:(CPArray)keyPaths local:(CPArray)local wire:(CPArray)wire outputs:(CPArray)outputs resultTypes:(JSObject)resultTypes aggregateAttributes:(JSObject)aggregateAttributes error:(@ref)error
+{
+    var grouped = [fetch propertiesToGroupBy] || [],
+        properties = [fetch propertiesToFetch] || [],
+        methods = { "sum:": @"sum", "min:": @"min", "max:": @"max", "average:": @"average", "count:": @"$count" },
+        index;
+
+    for (index = 0; index < grouped.length; index++)
+    {
+        var keyPath = OISKeyPathOf(grouped[index]);
+
+        if (keyPath == nil || OISAttributeAtKeyPath(entity, keyPath) == nil)
+        {
+            if (error)
+                @deref(error) = OISError(ODataIncrementalStoreErrorUnsupportedRequest, [CPString stringWithFormat:@"Grouping by %@", grouped[index]]);
+
+            return NO;
+        }
+
+        keyPaths.push(keyPath);
+    }
+
+    for (index = 0; index < properties.length; index++)
+    {
+        var property = properties[index];
+
+        if (![property isKindOfClass:[CPExpressionDescription class]] || OISKeyPathOf(property))
+        {
+            var keyPath = OISKeyPathOf(property);
+
+            if (keyPath == nil || keyPaths.indexOf(keyPath) === -1)
+            {
+                if (error)
+                    @deref(error) = OISError(ODataIncrementalStoreErrorUnsupportedRequest, [CPString stringWithFormat:@"%@ is fetched but not grouped by", property]);
+
+                return NO;
+            }
+
+            outputs.push(keyPath);
+            continue;
+        }
+
+        var e = [property expression],
+            isFunction = [e expressionType] === CPFunctionExpressionType,
+            method = isFunction ? methods[[e function]] : nil,
+            argument = isFunction ? [[e arguments] firstObject] : nil,
+            keyPath = (argument != nil && [argument expressionType] === CPKeyPathExpressionType) ? [argument keyPath] : nil,
+            attribute = (keyPath != nil) ? OISAttributeAtKeyPath(entity, keyPath) : nil;
+
+        if (method == nil || (attribute == nil && method !== @"$count"))
+        {
+            if (error)
+                @deref(error) = OISError(ODataIncrementalStoreErrorUnsupportedExpression, [CPString stringWithFormat:@"%@: %@", [property name], e]);
+
+            return NO;
+        }
+
+        var count = method === @"$count",
+            /* The expression description's name is the alias: an OData
+               identifier, as the model's names are (the mapper's). */
+            here = [ODataAggregate aggregateOfPath:count ? nil : keyPath.split(".") method:count ? nil : method alias:[property name] error:error],
+            there = (here != nil) ? [ODataAggregate aggregateOfPath:count ? nil : [_mapper propertyPathForKeyPath:keyPath entity:entity].split("/")
+                                                              method:count ? nil : method alias:[property name] error:error] : nil;
+
+        if (there == nil)
+            return NO;
+
+        local.push(here);
+        wire.push(there);
+        resultTypes[[property name]] = [property expressionResultType];
+
+        if (attribute != nil)
+            aggregateAttributes[[property name]] = attribute;
+
+        outputs.push([property name]);
+    }
+
+    return YES;
+}
+
+/* What of a grouping fetch the service does after the grouping, as $apply
+   steps: its havingPredicate as filter(), its sort as orderby(), then its
+   offset and limit as skip() and top() when everything before them went
+   too; each only where the service lists the transformation
+   (Aggregation.ApplySupported/Transformations). The rest is done here, in
+   that order: what went is set in the flags. */
+- (CPArray)stepsAfterGrouping:(CPFetchRequest)fetch entity:(CPEntityDescription)entity keyPaths:(CPArray)keyPaths paths:(CPArray)paths aggregates:(CPArray)aggregates having:(@ref)having sort:(@ref)sort paging:(@ref)paging
+{
+    @deref(having) = NO;
+    @deref(sort) = NO;
+    @deref(paging) = NO;
+
+    var apply = [self applySupportFor:entity],
+        listed = [apply objectForKey:@"Transformations"],
+        /* No list: every transformation (Data Aggregation section 5.1). */
+        supported = Array.isArray(listed) ? listed : [@"filter", @"orderby", @"skip", @"top"],
+        names = @{},
+        steps = [],
+        index;
+
+    for (index = 0; index < keyPaths.length; index++)
+        [names setObject:paths[index].join(@"/") forKey:keyPaths[index]];
+
+    for (index = 0; index < aggregates.length; index++)
+        [names setObject:[aggregates[index] alias] forKey:[aggregates[index] alias]];
+
+    var filter = ([fetch havingPredicate] != nil && supported.indexOf(@"filter") !== -1) ? [_builder groupedFilterExpressionForPredicate:[fetch havingPredicate] names:names] : nil;
+
+    if (filter != nil)
+        steps.push([ODataApplyTransformation filterWithExpression:filter]);
+
+    var havingThere = [fetch havingPredicate] == nil || filter != nil,
+        order = ([[fetch sortDescriptors] count] && supported.indexOf(@"orderby") !== -1) ? [_builder groupedOrderItemsForSortDescriptors:[fetch sortDescriptors] names:names] : nil;
+
+    if (order != nil)
+        steps.push([ODataApplyTransformation orderByItems:order]);
+
+    var sortThere = ![[fetch sortDescriptors] count] || order != nil,
+        skip = ![fetch fetchOffset] || supported.indexOf(@"skip") !== -1,
+        top = ![fetch fetchLimit] || supported.indexOf(@"top") !== -1;
+
+    @deref(having) = havingThere;
+    @deref(sort) = sortThere;
+
+    if (havingThere && sortThere && skip && top)
+    {
+        if ([fetch fetchOffset])
+            steps.push([ODataApplyTransformation skip:[fetch fetchOffset]]);
+
+        if ([fetch fetchLimit])
+            steps.push([ODataApplyTransformation top:[fetch fetchLimit]]);
+
+        @deref(paging) = YES;
+    }
+
+    return steps;
+}
+
+/* What $apply the service has for an entity's set: its ApplySupported
+   over the container's ApplySupportedDefaults (Data Aggregation section
+   5.1), the one replacing the other's properties; nil for none. Either
+   said null is none. */
+- (CPDictionary)applySupportFor:(CPEntityDescription)entity
+{
+    var apply = [self capability:@"Aggregation.ApplySupported" forEntity:entity],
+        defaults = ([_schema containerName] != nil) ? [_schema annotation:@"Aggregation.ApplySupportedDefaults" forTarget:[_schema containerName]] : nil;
+
+    if (apply === [CPNull null] || defaults === [CPNull null] || (apply == nil && defaults == nil))
+        return nil;
+
+    var merged = @{};
+
+    if (OISIsRecord(defaults))
+        [merged addEntriesFromDictionary:defaults];
+
+    if (OISIsRecord(apply))
+        [merged addEntriesFromDictionary:apply];
+
+    return merged;
+}
+
+/* $apply where the service says it has it (Aggregation.ApplySupported);
+   nil where the rows are grouped here. */
+- (CPArray)applyPathsFor:(CPArray)keyPaths entity:(CPEntityDescription)entity
+{
+    if ([self applySupportFor:entity] == nil)
+        return nil;
+
+    var paths = [];
+
+    for (var index = 0; index < keyPaths.length; index++)
+        paths.push([_mapper propertyPathForKeyPath:keyPaths[index] entity:entity].split("/"));
+
+    return paths;
+}
+
+/* Grouped here: every row the predicate matches, with what the key paths
+   go through, as object IDs. */
+- (CPFetchRequest)rowsToGroupFor:(CPFetchRequest)fetch entity:(CPEntityDescription)entity keyPaths:(CPArray)keyPaths local:(CPArray)local
+{
+    var all = [CPFetchRequest fetchRequestWithEntityName:[entity name]],
+        through = [],
+        every = keyPaths.slice(),
+        index;
+
+    [all setEntity:entity];
+    [all setPredicate:[fetch predicate]];
+
+    for (index = 0; index < local.length; index++)
+        every.push([local[index] path]);
+
+    for (index = 0; index < every.length; index++)
+    {
+        if (every[index] == nil)
+            continue;   /* $count */
+
+        var parts = Array.isArray(every[index]) ? every[index] : every[index].split("."),
+            path = parts.slice(0, parts.length - 1).join(@".");
+
+        if (parts.length > 1 && through.indexOf(path) === -1)
+            through.push(path);
+    }
+
+    [all setRelationshipKeyPathsForPrefetching:through];
+    [all setResultType:CPManagedObjectIDResultType];
+
+    return all;
+}
+
+- (CPURL)URLForFetchRequest:(CPFetchRequest)request error:(@ref)error
+{
+    /* Named by its entity, a request not yet used by a context has no
+       entity, and raises when asked: given its entity here. */
+    var fetch = [request copy],
+        named = ([request entityName] != nil) ? [[[[self persistentStoreCoordinator] managedObjectModel] entitiesByName] objectForKey:[request entityName]] : nil;
+
+    if (named != nil)
+        [fetch setEntity:named];
+
+    var entity = named || [self resolvedEntity:fetch];
+
+    if (entity == nil)
+    {
+        if (error)
+            @deref(error) = OISError(ODataIncrementalStoreErrorMissingEntitySet, [fetch entityName] || @"Unknown");
+
+        return nil;
+    }
+
+    if ([fetch resultType] !== CPDictionaryResultType || ![self aggregates:fetch])
+    {
+        var sortLocally = NO,
+            countLocally = NO,
+            skip = 0,
+            limit = 0,
+            sendable = [self sendableFetch:fetch entity:entity sortLocally:@ref(sortLocally) skip:@ref(skip) limit:@ref(limit) count:@ref(countLocally) error:error];
+
+        return (sendable != nil) ? [_builder URLForFetch:sendable entity:entity error:error] : nil;
+    }
+
+    var keyPaths = [],
+        local = [],
+        wire = [];
+
+    if (![self planAggregateFetch:fetch entity:entity keyPaths:keyPaths local:local wire:wire outputs:[] resultTypes:{} aggregateAttributes:{} error:error])
+        return nil;
+
+    var paths = [self applyPathsFor:keyPaths entity:entity];
+
+    if (paths != nil)
+    {
+        var having = NO,
+            sort = NO,
+            paging = NO,
+            after = [self stepsAfterGrouping:fetch entity:entity keyPaths:keyPaths paths:paths aggregates:wire having:@ref(having) sort:@ref(sort) paging:@ref(paging)];
+
+        return [_builder URLForAggregateFetch:fetch entity:entity groupPaths:paths aggregates:wire after:after error:error];
+    }
+
+    return [_builder URLForFetch:[self rowsToGroupFor:fetch entity:entity keyPaths:keyPaths local:local] entity:entity error:error];
+}
+
+/* (Port only: answered later, handler({rows}, error).) */
+- (void)executeAggregateFetch:(CPFetchRequest)fetch entity:(CPEntityDescription)entity context:(CPManagedObjectContext)context then:(Function)handler
+{
+    var keyPaths = [],
+        local = [],
+        wire = [],
+        outputs = [],
+        resultTypes = {},
+        aggregateAttributes = {},
+        error = nil;
+
+    if (![self planAggregateFetch:fetch entity:entity keyPaths:keyPaths local:local wire:wire outputs:outputs resultTypes:resultTypes aggregateAttributes:aggregateAttributes error:@ref(error)])
+        return handler(nil, error);
+
+    /* Each row as nested dictionaries, as the key paths read them. */
+    var rows = [],
+        paths = [self applyPathsFor:keyPaths entity:entity],
+        havingThere = NO,
+        sortThere = NO,
+        pagingThere = NO;
+
+    var finish = function()
+    {
+        /* What the service did not do after the grouping, here. */
+        var result = rows;
+
+        if ([fetch havingPredicate] != nil && !havingThere)
+            result = [result filteredArrayUsingPredicate:[fetch havingPredicate]];
+
+        if ([[fetch sortDescriptors] count] && !sortThere)
+            result = [result sortedArrayUsingDescriptors:[fetch sortDescriptors]];
+
+        if (!pagingThere)
+        {
+            result = result.slice(Math.min([fetch fetchOffset] || 0, result.length));
+
+            if ([fetch fetchLimit] && [fetch fetchLimit] < result.length)
+                result = result.slice(0, [fetch fetchLimit]);
+        }
+
+        /* Flat, keyed as Core Data keys them; a value there is none of is
+           left out. */
+        var flat = [];
+
+        for (var index = 0; index < result.length; index++)
+        {
+            var out = @{};
+
+            for (var each = 0; each < outputs.length; each++)
+            {
+                var value = [result[index] valueForKeyPath:outputs[each]];
+
+                if (value != nil && value !== [CPNull null])
+                    [out setObject:value forKey:outputs[each]];
+            }
+
+            flat.push(out);
+        }
+
+        handler({ rows: flat }, nil);
+    };
+
+    if (paths != nil)
+    {
+        var after = [self stepsAfterGrouping:fetch entity:entity keyPaths:keyPaths paths:paths aggregates:wire having:@ref(havingThere) sort:@ref(sortThere) paging:@ref(pagingThere)],
+            options = [_builder optionsForAggregateFetch:fetch entity:entity groupPaths:paths aggregates:wire after:after error:@ref(error)];
+
+        if (options == nil)
+            return handler(nil, error);
+
+        [self _rowsForPath:[_mapper collectionPathForEntity:entity] options:options limit:0 pageSize:0 then:function(answers, url, rowsError)
+        {
+            if (answers == nil)
+                return handler(nil, rowsError);
+
+            for (var index = 0; index < answers.length; index++)
+            {
+                var answer = answers[index],
+                    row = @{};
+
+                for (var each = 0; each < keyPaths.length; each++)
+                {
+                    var json = answer;
+
+                    for (var segment = 0; segment < paths[each].length; segment++)
+                        json = OISIsObject(json) ? json[paths[each][segment]] : nil;
+
+                    OISSetKeyPath(row, keyPaths[each], (json !== undefined && json !== null) ? [[_mapper values] coreDataValueForJSON:OISJSONObjects(json) attribute:OISAttributeAtKeyPath(entity, keyPaths[each])] : nil);
+                }
+
+                for (var each = 0; each < wire.length; each++)
+                {
+                    var alias = [wire[each] alias];
+
+                    OISSetKeyPath(row, alias, [self aggregateValue:answer[alias] method:[wire[each] method] attribute:aggregateAttributes[alias] type:resultTypes[alias]]);
+                }
+
+                rows.push(row);
+            }
+
+            finish();
+        }];
+
+        return;
+    }
+
+    /* Here: every row, with what the key paths go through. */
+    var all = [self rowsToGroupFor:fetch entity:entity keyPaths:keyPaths local:local];
+
+    [self _read:all entity:entity context:context then:function(found, readError)
+    {
+        if (found == nil)
+            return handler(nil, readError);
+
+        /* Each row as what its key paths read, from the rows kept. */
+        var needed = keyPaths.slice();
+
+        for (var index = 0; index < local.length; index++)
+            if ([local[index] path] != nil && needed.indexOf([local[index] path].join(@".")) === -1)
+                needed.push([local[index] path].join(@"."));
+
+        [self _valuesAtKeyPaths:needed ofObjectIDs:found.objectIDs context:context then:function(objects, valueError)
+        {
+            if (objects == nil)
+                return handler(nil, valueError);
+
+            var groups = [ODataAggregation groupObjects:objects byKeyPaths:keyPaths aggregates:local];
+
+            for (var index = 0; index < groups.length; index++)
+            {
+                var group = groups[index],
+                    keys = [group allKeys],
+                    row = @{};
+
+                for (var each = 0; each < keys.length; each++)
+                    OISSetKeyPath(row, keys[each], ([group objectForKey:keys[each]] === [CPNull null]) ? nil : [group objectForKey:keys[each]]);
+
+                /* Sums and averages of the type asked for, as the service's
+                   would be. */
+                for (var each = 0; each < local.length; each++)
+                {
+                    if ([local[each] method] === @"min" || [local[each] method] === @"max")
+                        continue;
+
+                    var alias = [local[each] alias];
+
+                    OISSetKeyPath(row, alias, [self aggregateValue:[group objectForKey:alias] method:[local[each] method] attribute:nil type:resultTypes[alias]]);
+                }
+
+                rows.push(row);
+            }
+
+            finish();
+        }];
+    }];
+}
+
+/* What a key path reads of an object, through its to-one relationships,
+   from the rows the store keeps.  (Port only: nil when it is read, the
+   value set; else what has to be read first, {objectID} for a row or
+   {objectID, relationship} for a to-one, which ODataKit reads there and
+   then.) */
+- (JSObject)_missingForValue:(@ref)value atKeyPath:(CPString)keyPath objectID:(CPManagedObjectID)objectID
+{
+    var parts = keyPath.split("."),
+        at = objectID;
+
+    @deref(value) = nil;
+
+    for (var index = 0; index < parts.length; index++)
+    {
+        var node = [_nodeCache objectForKey:at];
+
+        if (node == nil)
+            return { objectID: at };
+
+        var property = [[[at entity] propertiesByName] objectForKey:parts[index]];
+
+        if (index + 1 === parts.length)
+        {
+            var found = (property != nil) ? [node valueForPropertyDescription:property] : nil;
+
+            @deref(value) = (found === [CPNull null]) ? nil : found;
+
+            return nil;
+        }
+
+        if (![property isKindOfClass:[CPRelationshipDescription class]] || [property isToMany])
+            return nil;
+
+        var related = [node valueForPropertyDescription:property];
+
+        if (related == nil)
+            related = [self newValueForRelationship:property forObjectWithID:at withContext:nil error:nil];
+
+        if (related == nil)
+            return { objectID: at, relationship: property };
+
+        if (![related isKindOfClass:[CPManagedObjectID class]])
+            return nil;
+
+        at = related;
+    }
+
+    return nil;
+}
+
+/* Port only: what the key paths read of each object, as nested
+   dictionaries; what the store has not read is read on the way:
+   handler(objects, error). */
+- (void)_valuesAtKeyPaths:(CPArray)keyPaths ofObjectIDs:(CPArray)objectIDs context:(CPManagedObjectContext)context then:(Function)handler
+{
+    var objects = [],
+        at = 0;
+
+    var go = function()
+    {
+        for (; at < objectIDs.length; at++)
+        {
+            var object = @{};
+
+            for (var each = 0; each < keyPaths.length; each++)
+            {
+                var value = nil,
+                    missing = [self _missingForValue:@ref(value) atKeyPath:keyPaths[each] objectID:objectIDs[at]];
+
+                if (missing != nil)
+                {
+                    var read = function(error)
+                    {
+                        if (error != nil)
+                            return handler(nil, error);
+
+                        go();
+                    };
+
+                    if (missing.relationship != nil)
+                        [self prepareValueForRelationship:missing.relationship forObjectWithID:missing.objectID withContext:context completionHandler:read];
+                    else
+                        [self prepareValuesForObjectWithID:missing.objectID withContext:context completionHandler:read];
+
+                    return;
+                }
+
+                OISSetKeyPath(object, keyPaths[each], value);
+            }
+
+            objects.push(object);
+        }
+
+        handler(objects, nil);
+    };
+
+    go();
+}
+
+/* An aggregated value as the expression's type has it: min and max as
+   the attribute's, the others as numbers of the result type. */
+- (id)aggregateValue:(id)json method:(CPString)method attribute:(CPAttributeDescription)attribute type:(int)type
+{
+    if (json == nil || json === [CPNull null])
+        return nil;
+
+    if (attribute != nil && (method === @"min" || method === @"max"))
+        return [[_mapper values] coreDataValueForJSON:OISJSONObjects(json) attribute:attribute];
+
+    var number = (typeof json === "string") ? [CPDecimalNumber decimalNumberWithString:json]
+               : ((json.isa !== undefined && [json isKindOfClass:[CPDecimalNumber class]]) ? json
+               : ((typeof json === "number") ? [CPDecimalNumber decimalNumberWithString:String(json)] : nil));
+
+    if (number == nil || isNaN([number doubleValue]))
+        return nil;
+
+    switch (type)
+    {
+        case CPInteger16AttributeType:
+        case CPInteger32AttributeType:
+        case CPInteger64AttributeType:
+            return Math.trunc([number doubleValue]);
+
+        case CPDoubleAttributeType:
+        case CPFloatAttributeType:
+            return [number doubleValue];
+
+        default:
+            return number;
+    }
+}
 
 /* Port only: -rowsAtURL:limit:pageSize:error:, every row of a collection,
    following next links: handler(rows, error). */
 - (void)_rowsAtURL:(CPURL)url limit:(CPUInteger)limit pageSize:(CPUInteger)pageSize then:(Function)handler
 {
-    // LATER: change tracking (Prefer: odata.track-changes, delta links).
-    var headers = pageSize ? { "Prefer": [CPString stringWithFormat:@"odata.maxpagesize=%d", pageSize] } : nil,
+    [self _rowsAtURL:url limit:limit pageSize:pageSize trackChanges:NO then:function(rows, deltaLink, error)
+    {
+        handler(rows, error);
+    }];
+}
+
+/* With trackChanges, asks for a delta link (Prefer: odata.track-changes,
+   Part 1 section 8.2.8.6), which comes with the last page.
+   (Port only: handler(rows, deltaLink, error).) */
+- (void)_rowsAtURL:(CPURL)url limit:(CPUInteger)limit pageSize:(CPUInteger)pageSize trackChanges:(BOOL)trackChanges then:(Function)handler
+{
+    var preferences = [];
+
+    if (pageSize)
+        preferences.push([CPString stringWithFormat:@"odata.maxpagesize=%d", pageSize]);
+
+    if (trackChanges)
+        preferences.push(@"odata.track-changes");
+
+    var headers = preferences.length ? { "Prefer": preferences.join(@",") } : nil,
+        deltaLink = nil,
         rows = [],
         seen = {};
 
@@ -1264,20 +2588,24 @@ function OISIsObject(json)
         var absolute = [pageURL absoluteString] || @"";
 
         if (seen[absolute])
-            return handler(nil, OISError(ODataIncrementalStoreErrorDecoding, [CPString stringWithFormat:@"Next link loops back to %@", absolute]));
+            return handler(nil, nil, OISError(ODataIncrementalStoreErrorDecoding, [CPString stringWithFormat:@"Next link loops back to %@", absolute]));
 
         seen[absolute] = true;
 
         [self _JSONAtURL:pageURL headers:headers then:function(json, error)
         {
             if (json == nil)
-                return handler(nil, error);
+                return handler(nil, nil, error);
 
             if (json === [CPNull null])
-                return handler(rows, nil);
+                return handler(rows, deltaLink, nil);
 
             if (!OISIsObject(json))
-                return handler(nil, OISError(ODataIncrementalStoreErrorDecoding, [CPString stringWithFormat:@"Expected a JSON object from %@", absolute]));
+                return handler(nil, nil, OISError(ODataIncrementalStoreErrorDecoding, [CPString stringWithFormat:@"Expected a JSON object from %@", absolute]));
+
+            /* Of the collection; an entity's own, as its row is read. */
+            if (json["value"] !== undefined)
+                [self noteMessagesIn:json URL:pageURL objectID:nil];
 
             var value = json["value"],
                 items = Array.isArray(value) ? value : [json];
@@ -1287,12 +2615,20 @@ function OISIsObject(json)
                     rows.push(items[index]);
 
             if (limit && rows.length >= limit)
-                return handler(rows.slice(0, limit), nil);
+                return handler(rows.slice(0, limit), nil, nil);
 
-            var next = json["@odata.nextLink"];
+            var next = json["@odata.nextLink"],
+                delta = json["@odata.deltaLink"];
+
+            if (typeof delta === "string")
+            {
+                var resolved = [[CPURL URLWithString:delta relativeToURL:pageURL] absoluteURL];
+
+                deltaLink = (resolved != nil) ? [self serviceURLForLink:resolved] : nil;
+            }
 
             if (typeof next !== "string")
-                return handler(rows, nil);
+                return handler(rows, deltaLink, nil);
 
             page([[CPURL URLWithString:next relativeToURL:pageURL] absoluteURL]);
         }];
@@ -1316,8 +2652,32 @@ function OISIsObject(json)
         error = nil,
         index;
 
-    // LATER: capabilities and vocabulary violations (Validation.*) are not
-    // checked before sending yet.
+    for (index = 0; index < inserted.length; index++)
+        if ([[inserted[index] objectID] isTemporaryID] && ![self checkCapabilitiesOf:inserted[index] change:@"Insert" error:@ref(error)])
+            return handler(error);
+
+    /* Validation.MultipleOf and Constraint: refused here, as the service
+       would. */
+    var changed = inserted.concat(updated);
+
+    for (index = 0; index < changed.length; index++)
+    {
+        var violation = [_mapper vocabularyViolationOfObject:changed[index]];
+
+        if (violation != nil)
+            return handler(violation);
+    }
+
+    for (index = 0; index < updated.length; index++)
+        if (![self checkCapabilitiesOf:updated[index] change:@"Update" error:@ref(error)])
+            return handler(error);
+
+    for (index = 0; index < deleted.length; index++)
+        if (![self checkCapabilitiesOf:deleted[index] change:@"Delete" error:@ref(error)])
+            return handler(error);
+
+    /* What the service does not serve, as the objects are now. */
+    var notServed = [self _whatIsNotServedOf:save];
 
     /* A save may move members from one collection to another. */
     _members = [CDValueMap map];
@@ -1410,6 +2770,8 @@ function OISIsObject(json)
         for (var each = 0; each < inserted.length; each++)
             [_deferred removeObjectForKey:[inserted[each] objectID]];
 
+        [self keepWhatIsNotServedOf:save found:notServed];
+
         [self _readBack:referenced then:function()
         {
             _savePrepared = YES;
@@ -1429,15 +2791,434 @@ function OISIsObject(json)
         return nil;
     }
 
+    [self recordSave:save];
     _savePrepared = NO;
     _assigned = [CDValueMap map];
 
-    // LATER: persistent history (-recordSave:).
     return [];
 }
 
-// LATER: persistent history, batch updates and deletes, change tracking
-// (-fetchRemoteChanges:), temporal actions.
+/* --- history ---------------------------------------------------------- */
+
+// LATER: persistent history (-_historyTrackingEnabled, -_lastHistoryTransactionNumber).
+
+/* A save, as a transaction; and what the store now knows of the rows the
+   save touched, for -fetchRemoteChangesWithCompletionHandler:. */
+- (void)recordSave:(CPSaveChangesRequest)save
+{
+    var inserted = [],
+        updated = [CDValueMap map],
+        deleted = [],
+        context = nil,
+        objects = [[save insertedObjects] allObjects] || [],
+        index;
+
+    for (index = 0; index < objects.length; index++)
+    {
+        inserted.push([self _identityOf:objects[index]]);
+        context = context || [objects[index] managedObjectContext];
+    }
+
+    objects = [[save updatedObjects] allObjects] || [];
+
+    for (index = 0; index < objects.length; index++)
+    {
+        [updated setObject:[[objects[index] changedValues] allKeys] forKey:[objects[index] objectID]];
+        context = context || [objects[index] managedObjectContext];
+    }
+
+    objects = [[save deletedObjects] allObjects] || [];
+
+    for (index = 0; index < objects.length; index++)
+    {
+        deleted.push([objects[index] objectID]);
+        context = context || [objects[index] managedObjectContext];
+    }
+
+    [self recordInserted:inserted updated:updated deleted:deleted context:context];
+}
+
+/* Changes this store made at the service: what
+   -fetchRemoteChangesWithCompletionHandler: compares against, and the
+   persistent history. */
+- (void)recordInserted:(CPArray)inserted updated:(CDValueMap)updated deleted:(CPArray)deleted context:(CPManagedObjectContext)context
+{
+    var changed = [updated allKeys],
+        index;
+
+    for (var name in _tracking)
+    {
+        if (!_tracking.hasOwnProperty(name))
+            continue;
+
+        var rows = [_tracking[name] rows];
+
+        for (index = 0; index < inserted.length; index++)
+            if ([[self trackedEntityFor:[inserted[index] entity]] name] === name)
+                [rows setObject:[CPNull null] forKey:inserted[index]];
+
+        for (index = 0; index < changed.length; index++)
+            if ([rows objectForKey:changed[index]] != nil)
+                [rows setObject:[CPNull null] forKey:changed[index]];
+
+        for (index = 0; index < deleted.length; index++)
+            [rows removeObjectForKey:deleted[index]];
+    }
+
+    // LATER: persistent history (ODataHistoryLog's -recordInserted:updated:deleted:author:contextName:).
+}
+
+// LATER: batch updates and deletes (-executeBatchUpdate:context:error:,
+// -executeBatchDelete:context:error:, -writeEach:..., -sendEach:...).
+
+/* --- remote changes --------------------------------------------------- */
+
+/* The entities whose sets are tracked: the option's, or every entity with
+   a set of its own (a sub-entity in its base's set is read with it). */
+- (CPArray)trackedEntities
+{
+    var model = [[self persistentStoreCoordinator] managedObjectModel],
+        named = [[self options] objectForKey:ODataIncrementalStoreTrackedEntitiesOption],
+        entities = [],
+        index;
+
+    if (Array.isArray(named))
+    {
+        for (index = 0; index < named.length; index++)
+        {
+            var entity = [[model entitiesByName] objectForKey:named[index]];
+
+            if (entity != nil)
+                entities.push(entity);
+        }
+
+        return entities;
+    }
+
+    /* The store's configuration's: the rest is another store's. */
+    var all = ([self configurationName] != nil) ? [model entitiesForConfiguration:[self configurationName]] || [] : [model entities];
+
+    all = all.slice().sort(function(a, b)
+    {
+        return [[a name] compare:[b name]];
+    });
+
+    for (index = 0; index < all.length; index++)
+    {
+        var entity = all[index];
+
+        if ([self trackedEntityFor:entity] !== entity)
+            continue;
+
+        var type = [_mapper entityTypeForEntity:entity];
+
+        if (_schema != nil && type != nil && [_schema entitySetForEntityType:type] == nil && [_schema entityTypeIsContained:type])
+            continue;
+
+        entities.push(entity);
+    }
+
+    return entities;
+}
+
+/* The entity whose set holds this one's rows. */
+- (CPEntityDescription)trackedEntityFor:(CPEntityDescription)entity
+{
+    var e = entity;
+
+    while ([e superentity] != nil && [[_mapper entitySetForEntity:e] isEqualToString:[_mapper entitySetForEntity:[e superentity]]])
+        e = [e superentity];
+
+    return e;
+}
+
+/* The names of the properties that differ between two rows of an object. */
+- (CPArray)changedPropertiesFrom:(JSObject)old to:(JSObject)row entity:(CPEntityDescription)entity
+{
+    var names = [],
+        attributes = [[entity attributesByName] allValues],
+        relationships = [[entity relationshipsByName] allValues],
+        index;
+
+    for (index = 0; index < attributes.length; index++)
+    {
+        var attr = attributes[index];
+
+        if ([_mapper attributeHoldsDynamicProperties:attr])
+        {
+            if (![[self dynamicPropertiesInPayload:old entity:entity] isEqual:[self dynamicPropertiesInPayload:row entity:entity]])
+                names.push([attr name]);
+
+            continue;
+        }
+
+        var wire = [_mapper propertyForAttribute:attr];
+
+        if (row[wire] !== undefined && !OISSameJSON(old[wire], row[wire]))
+            names.push([attr name]);
+    }
+
+    for (index = 0; index < relationships.length; index++)
+    {
+        var wire = [_mapper propertyForRelationship:relationships[index]];
+
+        if (row[wire] !== undefined && !OISSameJSON(old[wire], row[wire]))
+            names.push([relationships[index] name]);
+    }
+
+    return names;
+}
+
+/* A known object the service names by URL (a deleted entity's id). */
+- (CPManagedObjectID)objectIDNamed:(CPString)url among:(CDValueMap)rows
+{
+    var decoded = OISWithoutPercentEncoding(url),
+        objectIDs = [rows allKeys];
+
+    for (var index = 0; index < objectIDs.length; index++)
+    {
+        var oid = objectIDs[index],
+            path = [[ODataResourceIdentifier identifierFromReference:[self referenceObjectForObjectID:oid]] path],
+            plain = OISWithoutPercentEncoding(path || @"");
+
+        if (plain.length && (decoded.endsWith(@"/" + plain) || decoded === plain))
+            return oid;
+
+        var edit = [_editLinks objectForKey:oid];
+
+        if (edit != nil && OISLastPathComponent(OISWithoutPercentEncoding([edit absoluteString] || @"")) === OISLastPathComponent(decoded))
+            return oid;
+    }
+
+    return nil;
+}
+
+- (void)bumpVersionForObjectID:(CPManagedObjectID)objectID
+{
+    [_versions setObject:([_versions objectForKey:objectID] || 0) + 1 forKey:objectID];
+}
+
+/* One entry of a delta response (JSON Format section 15): an entity new
+   or changed (perhaps only in part), a deleted one, a link added or taken
+   away (a change to its source). */
+- (void)applyDeltaEntry:(JSObject)entry tracking:(OISTracking)tracking entity:(CPEntityDescription)entity inserted:(CPArray)inserted updated:(CDValueMap)updated deleted:(CPArray)deleted
+{
+    var context = (typeof entry["@odata.context"] === "string") ? entry["@odata.context"] : @"",
+        /* What the entry is, by the end of its context: 4.0 has
+           #Customers/$link, 4.01 #$link as well (JSON Format section 15). */
+        cut = Math.max(context.lastIndexOf("/"), context.lastIndexOf("#")),
+        kind = (cut === -1) ? @"" : context.substring(cut + 1),
+        rows = [tracking rows];
+
+    var add = function(objectID, names)
+    {
+        var known = [updated objectForKey:objectID] || [];
+
+        for (var index = 0; index < names.length; index++)
+            if (known.indexOf(names[index]) === -1)
+                known.push(names[index]);
+
+        [updated setObject:known forKey:objectID];
+    };
+
+    if (kind === @"$link" || kind === @"$deletedLink")
+    {
+        var source = (typeof entry["source"] === "string") ? [self objectIDNamed:entry["source"] among:rows] : nil;
+
+        if (source == nil)
+            return;
+
+        var relationships = [[[source entity] relationshipsByName] allValues],
+            names = [];
+
+        for (var index = 0; index < relationships.length; index++)
+            if ([_mapper propertyForRelationship:relationships[index]] === entry["relationship"])
+                names.push([relationships[index] name]);
+
+        add(source, names);
+        [self discardCachedRowsForObjectIDs:[source]];
+
+        return;
+    }
+
+    if (entry["@odata.removed"] !== undefined || kind === @"$deletedEntity")
+    {
+        var name = (entry["@odata.id"] !== undefined) ? entry["@odata.id"] : entry["id"],
+            oid = (typeof name === "string") ? [self objectIDNamed:name among:rows] : [self objectIDFromPayload:entry entity:entity error:nil];
+
+        if (oid == nil)
+            return;
+
+        /* Its last row stays: merging the deletion into a context fires the
+           object's fault, and the service no longer has it. */
+        deleted.push(oid);
+        [rows removeObjectForKey:oid];
+
+        return;
+    }
+
+    var oid = [self objectIDFromPayload:entry entity:entity error:nil];
+
+    if (oid == nil && typeof entry["@odata.id"] === "string")
+        oid = [self objectIDNamed:entry["@odata.id"] among:rows];
+
+    if (oid == nil)
+        return;
+
+    var old = [rows objectForKey:oid],
+        row = Object.assign({}, OISIsObject(old) ? old : {}, entry);
+
+    if (old != nil)
+        add(oid, OISIsObject(old) ? [self changedPropertiesFrom:old to:entry entity:[oid entity]] : []);
+    else
+        inserted.push(oid);
+
+    [rows setObject:row forKey:oid];
+    [self cacheNodeForObjectID:oid entity:[oid entity] payload:row error:nil];
+    [self bumpVersionForObjectID:oid];
+}
+
+/* (Port only: answered later, handler(error or nil).) */
+- (void)changesOfEntity:(CPEntityDescription)entity inserted:(CPArray)inserted updated:(CDValueMap)updated deleted:(CPArray)deleted then:(Function)handler
+{
+    var tracking = _tracking[[entity name]];
+
+    /* The whole set, compared with what was read last time. */
+    var readAgain = function()
+    {
+        var error = nil,
+            url = [_builder URLForFetch:[CPFetchRequest fetchRequestWithEntityName:[entity name]] entity:entity error:@ref(error)];
+
+        if (url == nil)
+            return handler(error);
+
+        [self _rowsAtURL:url limit:0 pageSize:0 trackChanges:YES then:function(rows, deltaLink, rowsError)
+        {
+            if (rows == nil)
+                return handler(rowsError);
+
+            var now = [CDValueMap map],
+                index;
+
+            for (index = 0; index < rows.length; index++)
+            {
+                var row = rows[index],
+                    idError = nil,
+                    oid = [self objectIDFromPayload:row entity:entity error:@ref(idError)];
+
+                if (oid == nil)
+                    return handler(idError);
+
+                [now setObject:row forKey:oid];
+
+                var old = (tracking != nil) ? [[tracking rows] objectForKey:oid] : nil;
+
+                if (tracking != nil && old == nil)
+                    inserted.push(oid);
+                else if (OISIsObject(old) && !OISSameRow(old, row))
+                {
+                    [updated setObject:[self changedPropertiesFrom:old to:row entity:[oid entity]] forKey:oid];
+                    [self bumpVersionForObjectID:oid];
+                }
+
+                [self cacheNodeForObjectID:oid entity:[oid entity] payload:row error:nil];
+            }
+
+            var known = (tracking != nil) ? [[tracking rows] allKeys] : [];
+
+            for (index = 0; index < known.length; index++)
+                if ([now objectForKey:known[index]] == nil)
+                    deleted.push(known[index]);   /* its last row stays, as for a delta's deletion */
+
+            if (tracking == nil)
+            {
+                tracking = [[OISTracking alloc] init];
+                _tracking[[entity name]] = tracking;
+            }
+
+            [tracking setRows:now];
+            [tracking setDeltaLink:deltaLink];
+            handler(nil);
+        }];
+    };
+
+    if (tracking == nil || [tracking deltaLink] == nil)
+        return readAgain();
+
+    [self _rowsAtURL:[tracking deltaLink] limit:0 pageSize:0 trackChanges:NO then:function(entries, deltaLink, deltaError)
+    {
+        if (entries == nil)
+        {
+            /* 410 Gone: the service no longer follows the changes from there
+               (its history was purged, say); the set is read again and
+               compared. */
+            if ([deltaError code] !== ODataIncrementalStoreErrorHTTP + 410)
+                return handler(deltaError);
+
+            return readAgain();
+        }
+
+        for (var index = 0; index < entries.length; index++)
+            [self applyDeltaEntry:entries[index] tracking:tracking entity:entity inserted:inserted updated:updated deleted:deleted];
+
+        /* Without a new delta link (TripPin sends none), the next call reads
+           the whole set again and compares. */
+        [tracking setDeltaLink:deltaLink];
+        handler(nil);
+    }];
+}
+
+/* What changed at the service since the store last looked (Part 1 section
+   11.3, delta), for the entities in ODataIncrementalStoreTrackedEntitiesOption,
+   or every entity with an entity set of its own (of the store's
+   configuration, when it was added with one). The first call reads each
+   set and starts tracking it: it reports no changes. Later calls follow
+   the delta link the service gave, and where it gave none, read the set
+   again and compare. The rows the store keeps are brought up to date, so
+   the objects' next faults see the changes.
+
+   The answer is a notification in the shape of
+   CPManagedObjectContextDidSaveObjectIDsNotification (CPInsertedObjectIDsKey,
+   CPUpdatedObjectIDsKey, CPDeletedObjectIDsKey), for
+   -mergeChangesFromContextDidSaveNotification:. nil and the error when a
+   request fails.
+
+   (Port only: ODataKit's -fetchRemoteChanges: waits for the service; this
+   answers later, handler(notification, error).) */
+- (void)fetchRemoteChangesWithCompletionHandler:(Function)handler
+{
+    var inserted = [],
+        updated = [CDValueMap map],
+        deleted = [],
+        entities = [self trackedEntities],
+        at = 0;
+
+    var next = function(error)
+    {
+        if (error != nil)
+            return handler(nil, error);
+
+        if (at < entities.length)
+            return [self changesOfEntity:entities[at++] inserted:inserted updated:updated deleted:deleted then:next];
+
+        var info = @{};
+
+        if (inserted.length)
+            [info setObject:[CPSet setWithArray:inserted] forKey:CPInsertedObjectIDsKey];
+
+        if ([updated count])
+            [info setObject:[CPSet setWithArray:[updated allKeys]] forKey:CPUpdatedObjectIDsKey];
+
+        if (deleted.length)
+            [info setObject:[CPSet setWithArray:deleted] forKey:CPDeletedObjectIDsKey];
+
+        // LATER: persistent history - the changes as a transaction by
+        // ODataRemoteChangesAuthor, and CPPersistentStoreRemoteChangeNotification for it.
+        handler([CPNotification notificationWithName:CPManagedObjectContextDidSaveObjectIDsNotification object:self userInfo:info], nil);
+    };
+
+    next(nil);
+}
 
 /* A write refused for its ETag (412): the object changed at the service
    since it was read; or not found (404): it was deleted there. Its row is
@@ -1564,20 +3345,31 @@ function OISIsObject(json)
         send: function(next)
         {
             var error = nil,
+                operation = this,
                 request = make(@ref(error));
 
             if (request == nil)
                 return next(error);
+
+            operation.request = request;
 
             [self _send:request then:function(response, sendError)
             {
                 if (response == nil)
                     return next(sendError);
 
+                var noted = function(failure)
+                {
+                    if (failure == nil)
+                        [self noteMessagesOf:response operation:operation];
+
+                    next(failure);
+                };
+
                 if (done != nil)
-                    done(response, next);
+                    done(response, noted);
                 else
-                    next(nil);
+                    noted(nil);
             }];
         }
     };
@@ -1608,6 +3400,7 @@ function OISIsObject(json)
 
             [_assigned setObject:oid forKey:temporaryID];
             [self cacheNodeForObjectID:oid entity:[oid entity] payload:payload error:nil];
+            operation.objectID = oid;
             next(nil);
         }];
     } objectID:temporaryID];
@@ -1689,6 +3482,7 @@ function OISIsObject(json)
         if (request == nil)
             return handler(error, operations[index]);
 
+        operations[index].request = request;
         requests.push(request);
     }
 
@@ -1715,10 +3509,18 @@ function OISIsObject(json)
 
                 at++;
 
+                var noted = function(failure)
+                {
+                    if (failure == nil)
+                        [self noteMessagesOf:response operation:operation];
+
+                    next(failure);
+                };
+
                 if (operation.done != nil)
-                    operation.done(response, next);
+                    operation.done(response, noted);
                 else
-                    next(nil);
+                    noted(nil);
             };
 
             return next(nil);
@@ -2139,6 +3941,8 @@ function OISIsObject(json)
     if (mode === OISWriteInsert && [_mapper entityIsDerivedInItsSet:entity])
         body["@odata.type"] = @"#" + [_mapper qualifiedTypeForEntity:entity];
 
+    var unwritable = [self unwritablePropertiesOf:entity insert:mode === OISWriteInsert];
+
     if (mode !== OISWriteDeferred)
     {
         var keyAttributes = [_mapper keyAttributesForEntity:entity],
@@ -2192,6 +3996,9 @@ function OISIsObject(json)
                 continue;
 
             if (mode === OISWriteUpdate && [_mapper attributeIsImmutable:attr])
+                continue;
+
+            if (unwritable.indexOf([_mapper propertyForAttribute:attr]) !== -1)
                 continue;
 
             var json = [[_mapper values] JSONForCoreDataValue:value attribute:attr];
@@ -2368,18 +4175,41 @@ function OISIsObject(json)
 
     for (var index = 0; index < wanted.length; index++)
     {
-        var prop = wanted[index];
+        var prop = wanted[index],
+            isDescription = typeof prop !== "string" && [prop isKindOfClass:[CPExpressionDescription class]];
 
-        // LATER: $compute's expression descriptions, and dynamic properties by key path.
-        if ([prop isKindOfClass:[CPExpressionDescription class]])
-            continue;
-
-        var name = [prop isKindOfClass:[CPPropertyDescription class]] ? [prop name] : prop;
-
-        if (name.indexOf(".") !== -1)
+        if (isDescription && !OISKeyPathOf(prop))
         {
-            /* Through to-one relationships: in the expanded rows. */
-            var value = [self valueAtKeyPath:name inPayload:payload entity:entity];
+            /* $compute's: typed as the description says. */
+            var raw = payload[[prop name]];
+
+            if (raw === undefined || raw === null)
+                continue;
+
+            var typed = [[CPAttributeDescription alloc] init];
+
+            [typed setName:[prop name]];
+            [typed setAttributeType:[prop expressionResultType]];
+
+            var value = ([typed attributeType] === CPUndefinedAttributeType) ? OISJSONObjects(raw) : [[_mapper values] coreDataValueForJSON:OISJSONObjects(raw) attribute:typed];
+
+            if (value != nil)
+                [out setObject:value forKey:[prop name]];
+
+            continue;
+        }
+
+        var name = (typeof prop === "string") ? prop : [prop name],
+            attributeName = isDescription ? OISKeyPathOf(prop) : name,
+            parts = (attributeName != nil) ? attributeName.split(".") : [];
+
+        if (parts.length && [_mapper attributeHoldsDynamicProperties:[[entity attributesByName] objectForKey:parts[0]]])
+        {
+            /* The bag, or one of its entries (dynamicProperties.Nickname). */
+            var value = [self dynamicPropertiesInPayload:payload entity:entity];
+
+            for (var each = 1; each < parts.length; each++)
+                value = (value != nil && value.isa !== undefined && [value isKindOfClass:[CPDictionary class]]) ? [value objectForKey:parts[each]] : nil;
 
             if (value != nil)
                 [out setObject:value forKey:name];
@@ -2387,7 +4217,18 @@ function OISIsObject(json)
             continue;
         }
 
-        var attr = [[entity attributesByName] objectForKey:name];
+        if (attributeName != nil && attributeName.indexOf(".") !== -1)
+        {
+            /* Through to-one relationships: in the expanded rows. */
+            var value = [self valueAtKeyPath:attributeName inPayload:payload entity:entity];
+
+            if (value != nil)
+                [out setObject:value forKey:name];
+
+            continue;
+        }
+
+        var attr = (attributeName != nil) ? [[entity attributesByName] objectForKey:attributeName] : nil;
 
         if (attr == nil)
             continue;
@@ -2486,8 +4327,50 @@ function OISIsObject(json)
     return oid;
 }
 
-// LATER: dynamic properties of open types (-declaredNamesOfEntity:,
-// -dynamicPropertiesInPayload:entity:).
+/* What an entity's JSON names that is declared: the model's properties,
+   what it could not map (OData.unmapped), and, with $metadata, every
+   property of the type and its base types. An open type's dynamic
+   properties are the rest. */
+- (CPSet)declaredNamesOfEntity:(CPEntityDescription)entity
+{
+    var names = [CPMutableSet set],
+        attributes = [[entity attributesByName] allValues],
+        relationships = [[entity relationshipsByName] allValues],
+        index;
+
+    for (index = 0; index < attributes.length; index++)
+        if (![_mapper attributeHoldsDynamicProperties:attributes[index]])
+            [names addObject:[_mapper propertyForAttribute:attributes[index]]];
+
+    for (index = 0; index < relationships.length; index++)
+        [names addObject:[_mapper propertyForRelationship:relationships[index]]];
+
+    for (var e = entity; e != nil; e = [e superentity])
+    {
+        /* ODataModelBuilder's ODataUserInfoUnmapped, which is not
+           translated (LATER: ODataModelBuilder); its key is. */
+        var unmapped = [[e userInfo] objectForKey:@"OData.unmapped"];
+
+        if (typeof unmapped === "string" && unmapped.length)
+            [names addObjectsFromArray:unmapped.split(",")];
+    }
+
+    var schema = [_mapper schema];
+
+    for (var t = [_mapper entityTypeForEntity:entity]; t != nil; t = ([t baseType] != nil) ? [schema entityTypeNamed:[t baseType]] : nil)
+    {
+        [names addObjectsFromArray:[[t declaredProperties] allKeys]];
+        [names addObjectsFromArray:[[t declaredNavigationProperties] allKeys]];
+    }
+
+    return names;
+}
+
+/* An open type's dynamic properties, from its JSON. */
+- (CPDictionary)dynamicPropertiesInPayload:(JSObject)payload entity:(CPEntityDescription)entity
+{
+    return [[_mapper values] dynamicPropertiesInJSON:OISJSONObjects(payload) declared:[self declaredNamesOfEntity:entity]];
+}
 
 - (CPIncrementalStoreNode)cacheNodeForObjectID:(CPManagedObjectID)objectID entity:(CPEntityDescription)entity payload:(JSObject)payload error:(@ref)error
 {
@@ -2500,7 +4383,10 @@ function OISIsObject(json)
         var attr = attributes[index];
 
         if ([_mapper attributeHoldsDynamicProperties:attr])
-            continue;   // LATER: dynamic properties
+        {
+            [values setObject:[self dynamicPropertiesInPayload:payload entity:entity] forKey:[attr name]];
+            continue;
+        }
 
         var raw = payload[[_mapper propertyForAttribute:attr]],
             value = (raw !== undefined && raw !== null) ? [[_mapper values] coreDataValueForJSON:OISJSONObjects(raw) attribute:attr] : nil;
@@ -2571,9 +4457,26 @@ function OISIsObject(json)
         }
     }
 
-    // LATER: what the service does not serve, as it was saved here (_kept).
+    /* What the service does not serve: as it was saved here, else nothing. */
+    var kept = [_kept objectForKey:objectID] || {};
+
+    for (var name in kept)
+    {
+        if (!kept.hasOwnProperty(name))
+            continue;
+
+        var property = [[entity propertiesByName] objectForKey:name],
+            isRelationship = [property isKindOfClass:[CPRelationshipDescription class]];
+
+        if (isRelationship && [property isToMany])
+            continue;
+
+        if (kept[name] !== [CPNull null] || isRelationship)
+            [values setObject:kept[name] forKey:name];
+    }
+
     [self rememberETag:payload["@odata.etag"] forObjectID:objectID];
-    // LATER: streams (-rememberStreamsIn:objectID:).
+    [self rememberStreamsIn:payload objectID:objectID];
 
     var node = [[CPIncrementalStoreNode alloc] initWithObjectID:objectID withValues:values version:[self versionForObjectID:objectID]];
 
@@ -2602,7 +4505,309 @@ function OISIsObject(json)
     return NO;
 }
 
-// LATER: streams and media entities.
+/* --- streams ---------------------------------------------------------- */
+
+/* Its media resource (@"") if it is a media entity, and its stream
+   properties, as the schema has them; @"" alone without one. */
+- (CPArray)streamNamesOfEntity:(CPEntityDescription)entity
+{
+    var type = [_mapper entityTypeForEntity:entity];
+
+    if (type == nil)
+        return [@""];
+
+    var names = [];
+
+    if ([_schema entityTypeHasStream:type])
+        names.push(@"");
+
+    return names.concat([_schema streamPropertiesOfEntityType:type] || []);
+}
+
+/* What a row says of its streams (JSON Format sections 4.5.10-13): each
+   one's links, media ETag and content type. A stream the row says nothing
+   of is at its conventional URL, and has no ETag to trust. */
+- (void)rememberStreamsIn:(JSObject)payload objectID:(CPManagedObjectID)objectID
+{
+    var found = {},
+        names = [self streamNamesOfEntity:[objectID entity]],
+        what = [@"mediaReadLink", @"mediaEditLink", @"mediaEtag", @"mediaContentType"];
+
+    for (var index = 0; index < names.length; index++)
+    {
+        var info = @{};
+
+        for (var each = 0; each < what.length; each++)
+        {
+            var value = payload[names[index] + @"@odata." + what[each]];
+
+            if (typeof value === "string")
+                [info setObject:value forKey:what[each]];
+        }
+
+        if ([info count])
+            found[names[index]] = info;
+    }
+
+    if (Object.keys(found).length)
+        [_streams setObject:found forKey:objectID];
+    else
+        [_streams removeObjectForKey:objectID];
+}
+
+/* The name as the object's type has it, or nil with an error. A stream is
+   named as $metadata names it; @"" is a media entity's media resource. */
+- (CPString)streamNamed:(CPString)name objectID:(CPManagedObjectID)objectID error:(@ref)error
+{
+    var names = [self streamNamesOfEntity:[objectID entity]],
+        spelled = [name length] ? ODataSchemaSpelling(name, names) : @"";
+
+    /* Without $metadata any name is taken on trust. */
+    if (names.indexOf(spelled) !== -1 || [_mapper entityTypeForEntity:[objectID entity]] == nil)
+        return spelled;
+
+    if (error)
+        @deref(error) = OISError(ODataIncrementalStoreErrorNoStream, [name length]
+            ? [CPString stringWithFormat:@"%@ has no stream property %@", [[objectID entity] name], name]
+            : [CPString stringWithFormat:@"%@ is not a media entity", [[objectID entity] name]]);
+
+    return nil;
+}
+
+/* What the object's last row said of it: mediaReadLink, mediaEditLink,
+   mediaEtag, mediaContentType, as far as it said. */
+- (CPDictionary)streamInfo:(CPString)name objectID:(CPManagedObjectID)objectID
+{
+    var info = ([_streams objectForKey:objectID] || {})[name];
+
+    return (info != nil) ? [info copy] : @{};
+}
+
+/* A link from a row, or the stream's conventional URL: the entity's, then
+   /$value or /Name. */
+- (CPURL)streamURL:(CPString)name objectID:(CPManagedObjectID)objectID link:(CPString)link error:(@ref)error
+{
+    if ([link length])
+    {
+        var resolved = [[CPURL URLWithString:link relativeToURL:[[_client configuration] serviceRoot]] absoluteURL];
+
+        if (resolved != nil)
+            return [self serviceURLForLink:resolved];
+    }
+
+    var entity = [self editURLForObjectID:objectID error:error];
+
+    if (entity == nil)
+        return nil;
+
+    return [CPURL URLWithString:[entity absoluteString] + @"/" + ([name length] ? name : @"$value")];
+}
+
+/* PORT: -streamDirectory and -fileNameForStream:objectID: are not here. A
+   browser has no files to keep a stream in: what is downloaded is kept as
+   it came (its bytes, a Uint8Array from ODataXHRTransport), for as long as
+   the store is open and its media ETag is current. */
+
+/* Downloaded, or what was downloaded before while its media ETag is
+   current; nil with ODataIncrementalStoreErrorNoStream when there is
+   nothing in it.  (Port only: ODataKit's -fileForStream:objectID:
+   contentType:error:, answered later: handler(data, contentType, error).) */
+- (void)_dataForStream:(CPString)name objectID:(CPManagedObjectID)objectID then:(Function)handler
+{
+    var info = [self streamInfo:name objectID:objectID],
+        kept = ([_streamFiles objectForKey:objectID] || {})[name],
+        there = kept != nil;
+
+    /* Current: the ETag the row gives is the one it was downloaded at. */
+    if (there && [info objectForKey:@"mediaEtag"] != nil && [info objectForKey:@"mediaEtag"] === kept.etag)
+        return handler(kept.data, kept.type, nil);
+
+    var error = nil,
+        url = [self streamURL:name objectID:objectID link:[info objectForKey:@"mediaReadLink"] error:@ref(error)];
+
+    if (url == nil)
+        return handler(nil, nil, error);
+
+    var request = [CPURLRequest requestWithURL:url];
+
+    [request setHTTPMethod:@"GET"];
+    [request setValue:@"*/*" forHTTPHeaderField:@"Accept"];
+
+    if (there && kept.etag != nil)
+        [request setValue:kept.etag forHTTPHeaderField:@"If-None-Match"];
+
+    [self _send:request then:function(response, failure)
+    {
+        if (response == nil && there && [[[failure userInfo] objectForKey:ODataErrorHTTPStatusKey] intValue] === 304)
+            return handler(kept.data, kept.type, nil);
+
+        if (response == nil)
+            return handler(nil, nil, failure);
+
+        if ([response status] === 304 && there)
+            return handler(kept.data, kept.type, nil);
+
+        if ([response status] === 204)
+            return handler(nil, nil, OISError(ODataIncrementalStoreErrorNoStream, [CPString stringWithFormat:@"Nothing is in %@", url]));
+
+        var data = [response data],
+            type = [response valueForHeader:@"Content-Type"] || [info objectForKey:@"mediaContentType"] || @"application/octet-stream",
+            etag = [response etag] || [info objectForKey:@"mediaEtag"];
+
+        if (data == nil)
+            data = @"";
+
+        [self keepStreamData:data name:name objectID:objectID etag:etag type:type];
+        handler(data, type, nil);
+    }];
+}
+
+/* (-keepStreamFile:name:objectID:etag:type:) */
+- (void)keepStreamData:(id)data name:(CPString)name objectID:(CPManagedObjectID)objectID etag:(CPString)etag type:(CPString)type
+{
+    var files = [_streamFiles objectForKey:objectID];
+
+    if (files == nil)
+    {
+        files = {};
+        [_streamFiles setObject:files forKey:objectID];
+    }
+
+    files[name] = { data: data, etag: etag, type: type };
+
+    /* What is known of the stream now is what was just read or written. */
+    var streams = Object.assign({}, [_streams objectForKey:objectID] || {}),
+        info = (streams[name] != nil) ? [streams[name] mutableCopy] : @{};
+
+    if (etag != nil)
+        [info setObject:etag forKey:@"mediaEtag"];
+    else
+        [info removeObjectForKey:@"mediaEtag"];
+
+    if (type != nil)
+        [info setObject:type forKey:@"mediaContentType"];
+
+    streams[name] = info;
+    [_streams setObject:streams forKey:objectID];
+}
+
+/* PUT (data) or DELETE (nil), with If-Match when its media ETag is known.
+   (Port only: ODataKit's -putStream:objectID:data:contentType:error:,
+   answered later: handler(error or nil). The data is what XMLHttpRequest
+   sends: a string, a Uint8Array, an ArrayBuffer, a Blob.) */
+- (void)_putStream:(CPString)name objectID:(CPManagedObjectID)objectID data:(id)data contentType:(CPString)contentType then:(Function)handler
+{
+    var info = [self streamInfo:name objectID:objectID],
+        error = nil,
+        url = [self streamURL:name objectID:objectID link:[info objectForKey:@"mediaEditLink"] error:@ref(error)];
+
+    if (url == nil)
+        return handler(error);
+
+    var request = [CPURLRequest requestWithURL:url];
+
+    [request setHTTPMethod:(data != nil) ? @"PUT" : @"DELETE"];
+
+    if (data != nil)
+    {
+        [request setHTTPBody:data];
+        [request setValue:[contentType length] ? contentType : @"application/octet-stream" forHTTPHeaderField:@"Content-Type"];
+    }
+
+    if ([info objectForKey:@"mediaEtag"] != nil)
+        [request setValue:[info objectForKey:@"mediaEtag"] forHTTPHeaderField:@"If-Match"];
+
+    [self _send:request then:function(response, failure)
+    {
+        if (response == nil)
+            return handler(failure);
+
+        /* The entity may have changed with it (its version, say): read again. */
+        [self discardCachedRowsForObjectIDs:[objectID]];
+
+        if (data == nil)
+        {
+            var files = [_streamFiles objectForKey:objectID],
+                streams = [_streams objectForKey:objectID];
+
+            if (files != nil)
+                delete files[name];
+
+            if (streams != nil)
+            {
+                streams = Object.assign({}, streams);
+                delete streams[name];
+                [_streams setObject:streams forKey:objectID];
+            }
+
+            return handler(nil);
+        }
+
+        /* The new media ETag: the response's, or, from a service that
+           answers with the entity instead (TripPin: 200, no ETag header),
+           its row's. */
+        var etag = [response etag],
+            body = ([response status] === 200 && [[response data] length]) ? [response JSONWithError:nil] : nil;
+
+        if (OISIsObject(body))
+        {
+            [self cacheNodeForObjectID:objectID entity:[objectID entity] payload:body error:nil];
+            etag = etag || [[self streamInfo:name objectID:objectID] objectForKey:@"mediaEtag"];
+        }
+
+        /* What was put is what is there: kept as downloaded, at the new ETag. */
+        if (etag != nil)
+            [self keepStreamData:data name:name objectID:objectID etag:etag type:contentType];
+        else if ([_streamFiles objectForKey:objectID] != nil)
+            delete [_streamFiles objectForKey:objectID][name];
+
+        handler(nil);
+    }];
+}
+
+/* POST a new media entity of the entity's set: its object ID, the row the
+   service answered with kept.  (Port only: ODataKit's -postMediaEntity:
+   data:contentType:error:, answered later: handler(objectID, error).) */
+- (void)_postMediaEntity:(CPEntityDescription)entity data:(id)data contentType:(CPString)contentType then:(Function)handler
+{
+    var root = [[[_client configuration] serviceRoot] absoluteString] || @"";
+
+    if (![root hasSuffix:@"/"])
+        root += @"/";
+
+    var url = [CPURL URLWithString:root + [_mapper collectionPathForEntity:entity]],
+        request = [CPURLRequest requestWithURL:url];
+
+    [request setHTTPMethod:@"POST"];
+    [request setHTTPBody:data];
+    [request setValue:[contentType length] ? contentType : @"application/octet-stream" forHTTPHeaderField:@"Content-Type"];
+    [request setValue:@"return=representation" forHTTPHeaderField:@"Prefer"];
+
+    [self _send:request then:function(response, failure)
+    {
+        if (response == nil)
+            return handler(nil, failure);
+
+        var error = nil,
+            json = [response JSONWithError:@ref(error)];
+
+        if (json == nil)
+            return handler(nil, error);
+
+        if (!OISIsObject(json))
+            return handler(nil, OISError(ODataIncrementalStoreErrorDecoding, @"A new media entity came back without its row"));
+
+        var objectID = [self objectIDFromPayload:json entity:entity error:@ref(error)];
+
+        if (objectID == nil)
+            return handler(nil, error);
+
+        [self cacheNodeForObjectID:objectID entity:[objectID entity] payload:json error:nil];
+        handler(objectID, nil);
+    }];
+}
+
+/* --- ETags ------------------------------------------------------------ */
 
 - (void)rememberETag:(id)etag forObjectID:(CPManagedObjectID)objectID
 {
@@ -2648,15 +4853,132 @@ function OISIsObject(json)
     }
 }
 
+/* Temporal.Update, Upsert or Delete (OData-Temporal section 4.3.2) on the
+   set of an entity with application time (ODataTemporalPredicate.j),
+   which the service does all or nothing. Each delta time slice is
+   attribute values by Core Data name, its period included; a missing end
+   is no end, and a missing object key attribute matches every object.
+   Answers the slices the service made or changed (for Delete, the periods
+   it took away) as attribute values. The rows kept of the entity are
+   dropped, and the context's objects of it refreshed, so they and the
+   next fetch show the timeline as it is now.
+   (Port only: ODataKit's -performTemporalAction:onEntityNamed:
+   deltaTimeslices:context:error: waits; this answers later,
+   handler(slices, error).) */
+- (void)performTemporalAction:(CPString)action onEntityNamed:(CPString)entityName deltaTimeslices:(CPArray)deltas context:(CPManagedObjectContext)context completionHandler:(Function)handler
+{
+    var entity = [[[[self persistentStoreCoordinator] managedObjectModel] entitiesByName] objectForKey:entityName];
+
+    if ([@"Update", @"Upsert", @"Delete"].indexOf(action) === -1 || entity == nil)
+        return handler(nil, OISError(ODataIncrementalStoreErrorUnsupportedRequest,
+            [CPString stringWithFormat:@"Temporal.%@ on %@: Update, Upsert or Delete, on an entity of the model", action, entityName]));
+
+    var slices = [],
+        index;
+
+    for (index = 0; index < [deltas count]; index++)
+    {
+        var delta = deltas[index],
+            names = [delta allKeys],
+            json = @{};
+
+        for (var each = 0; each < names.length; each++)
+        {
+            var name = names[each],
+                attribute = [[entity attributesByName] objectForKey:name];
+
+            if (attribute == nil)
+                return handler(nil, OISError(ODataIncrementalStoreErrorUnsupportedRequest,
+                    [CPString stringWithFormat:@"%@ is not an attribute of %@: a delta time slice has attribute values", name, entityName]));
+
+            var value = [delta objectForKey:name];
+
+            if ([_mapper attributeHoldsDynamicProperties:attribute])
+            {
+                if (value != nil && value.isa !== undefined && [value isKindOfClass:[CPDictionary class]])
+                    [[_mapper values] addDynamicProperties:value toJSON:json];
+
+                continue;
+            }
+
+            [json setObject:(value === [CPNull null]) ? value : [[_mapper values] JSONForCoreDataValue:value attribute:attribute] forKey:[_mapper propertyForAttribute:attribute]];
+        }
+
+        slices.push({ "Timeslice": json });
+    }
+
+    var root = entity;
+
+    while ([root superentity] != nil)
+        root = [root superentity];
+
+    var base = [[[_client configuration] serviceRoot] absoluteString] || @"";
+
+    if (![base hasSuffix:@"/"])
+        base += @"/";
+
+    var error = nil,
+        url = [CPURL URLWithString:[CPString stringWithFormat:@"%@%@/Org.OData.Temporal.V1.%@", base, [_mapper collectionPathForEntity:root], action]],
+        request = [_client requestWithMethod:@"POST" URL:url body:{ "deltaTimeslices": slices } etag:nil error:@ref(error)];
+
+    if (request == nil)
+        return handler(nil, error);
+
+    [self _send:request then:function(response, failure)
+    {
+        if (response == nil)
+            return handler(nil, failure);
+
+        var bodyError = nil,
+            body = ([response status] === 204) ? {} : [response JSONWithError:@ref(bodyError)];
+
+        if (!OISIsObject(body))
+            return handler(nil, bodyError);
+
+        var out = [],
+            items = Array.isArray(body["value"]) ? body["value"] : [];
+
+        for (var index = 0; index < items.length; index++)
+        {
+            var slice = OISIsObject(items[index]) ? items[index]["Timeslice"] : nil;
+
+            if (OISIsObject(slice))
+                out.push([self dictionaryFromPayload:slice entity:entity properties:nil]);
+        }
+
+        /* The timeline has changed: its rows are read again. */
+        var objectIDs = [_nodeCache allKeys],
+            stale = [];
+
+        for (var index = 0; index < objectIDs.length; index++)
+            if ([[objectIDs[index] entity] isKindOfEntity:root])
+                stale.push(objectIDs[index]);
+
+        [self discardCachedRowsForObjectIDs:stale];
+        _answers = [];
+
+        var registered = [[context registeredObjects] allObjects] || [];
+
+        for (var index = 0; index < registered.length; index++)
+            if ([[registered[index] entity] isKindOfEntity:root] && ![registered[index] hasChanges])
+                [context refreshObject:registered[index] mergeChanges:NO];
+
+        handler(out, nil);
+    }];
+}
+
 - (void)forgetObjectID:(CPManagedObjectID)objectID
 {
     [_nodeCache removeObjectForKey:objectID];
     [_members removeObjectForKey:objectID];
     [_related removeObjectForKey:objectID];
+    [_streams removeObjectForKey:objectID];
+    [_streamFiles removeObjectForKey:objectID];
     [_etags removeObjectForKey:objectID];
     [_versions removeObjectForKey:objectID];
     [_deferred removeObjectForKey:objectID];
     [_editLinks removeObjectForKey:objectID];
+    [_kept removeObjectForKey:objectID];
 }
 
 /* Where an object is written: its edit link when the service gave one,

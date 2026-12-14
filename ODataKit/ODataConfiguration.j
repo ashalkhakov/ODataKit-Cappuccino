@@ -32,12 +32,13 @@ ODataIncrementalStoreDidReceiveMessagesNotification = @"ODataIncrementalStoreDid
 ODataMessagesKey = @"ODataMessages";
 ODataMessagesURLKey = @"ODataMessagesURL";
 ODataMessagesObjectIDKey = @"ODataMessagesObjectID";
-// A CPArray of entity names: the entities -fetchRemoteChanges: tracks.
+// A CPArray of entity names: the entities
+// -fetchRemoteChangesWithCompletionHandler: tracks.
 // Unset, every entity with an entity set of its own.
-// LATER: sync - kept for its name; nothing reads it yet.
 ODataIncrementalStoreTrackedEntitiesOption = @"ODataIncrementalStoreTrackedEntities";
 // Where downloaded streams are kept (ODataStreamTransfer).
-// LATER: streams - kept for its name; nothing reads it yet.
+// PORT: kept for its name; there are no files here, and a stream that was
+// downloaded is kept by the store (ODataStreamTransfer.j).
 ODataIncrementalStoreStreamDirectoryOption = @"ODataIncrementalStoreStreamDirectory";
 // A BOOL, default NO: requests prefer respond-async (Part 1 section
 // 8.2.8.8). A service may then answer one that takes its time with 202
@@ -262,7 +263,10 @@ var OISSetBasic = function(/* CPURLRequest */ request, /* CPURLCredential */ cre
     if (![request valueForHTTPHeaderField:@"Accept"])
         [request setValue:json forHTTPHeaderField:@"Accept"];
 
-    if ([[request HTTPBody] length] && ![request valueForHTTPHeaderField:@"Content-Type"])
+    // A stream's body is no string, and answers no message.
+    var body = [request HTTPBody];
+
+    if (body != nil && (body.isa === undefined || [body length]) && ![request valueForHTTPHeaderField:@"Content-Type"])
         [request setValue:json forHTTPHeaderField:@"Content-Type"];
 
     [request setValue:_version forHTTPHeaderField:@"OData-Version"];

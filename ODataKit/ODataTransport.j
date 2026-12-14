@@ -373,8 +373,11 @@ ODataNormalizedControlInformation = function(json, /* CPString */ version)
 
 // PORT: the transport of a browser, in the place of ODataKit's
 // NSURLSession and NSURLConnection transports: XMLHttpRequest,
-// asynchronous. The answer's body is its text; a body that is not text
-// (a media stream) is not carried.
+// asynchronous. The answer's body is its text. A request that accepts
+// anything (Accept: */*, which only a stream's download sends) is
+// answered in bytes, a Uint8Array, unless it is refused: an error's body
+// is text. A request's body goes as it is: text, or for a stream what
+// XMLHttpRequest sends (a Uint8Array, an ArrayBuffer, a Blob).
 @implementation ODataXHRTransport : CPObject
 
 // Whether a browser keeps the header to itself: the forbidden request
@@ -409,6 +412,7 @@ ODataNormalizedControlInformation = function(json, /* CPString */ version)
         names = [headers allKeys],
         body = [request HTTPBody],
         inBrowser = [ODataXHRTransport isInBrowser],
+        binary = [request valueForHTTPHeaderField:@"Accept"] === @"*/*",
         done = NO;
 
     var fail = function(/* CPString */ why)
@@ -444,7 +448,23 @@ ODataNormalizedControlInformation = function(json, /* CPString */ version)
         }
 
         done = YES;
-        [exchange setData:xhr.responseText || @""];
+
+        if (binary)
+        {
+            // Node's XMLHttpRequest answers with a Buffer whatever was asked.
+            var raw = xhr.response,
+                bytes = (raw instanceof ArrayBuffer) ? new Uint8Array(raw) : ((raw != nil && raw.buffer instanceof ArrayBuffer) ? raw : nil);
+
+            if (bytes == nil)
+                [exchange setData:(typeof raw === "string") ? raw : @""];
+            else if (xhr.status >= 400)
+                [exchange setData:new TextDecoder().decode(bytes)];
+            else
+                [exchange setData:bytes];
+        }
+        else
+            [exchange setData:xhr.responseText || @""];
+
         [exchange setURLResponse:[[ODataURLResponse alloc] initWithURL:xhr.responseURL ? [CPURL URLWithString:xhr.responseURL] : [request URL]
                                                             statusCode:xhr.status
                                                            HTTPVersion:@"HTTP/1.1"
@@ -462,6 +482,9 @@ ODataNormalizedControlInformation = function(json, /* CPString */ version)
     try
     {
         xhr.open([request HTTPMethod] || @"GET", [[request URL] absoluteString], YES);
+
+        if (binary)
+            xhr.responseType = "arraybuffer";
 
         for (var i = 0; i < names.length; i++)
         {
@@ -484,7 +507,8 @@ ODataNormalizedControlInformation = function(json, /* CPString */ version)
         if ([request timeoutInterval] > 0)
             xhr.timeout = [request timeoutInterval] * 1000;
 
-        xhr.send([body length] ? body : null);
+        // A stream's body is no string, and answers no message.
+        xhr.send((body != nil && (body.isa === undefined || [body length])) ? body : null);
     }
     catch (exception)
     {
