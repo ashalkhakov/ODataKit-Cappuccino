@@ -125,7 +125,10 @@ var OISShopCSDL = function(/* CPString */ version, /* CPString */ apply)
     @"<Property Name=\"Note\" Type=\"Edm.String\"/></EntityType>" +
     @"<EntityContainer Name=\"Container\">" +
     @"<EntitySet Name=\"Categories\" EntityType=\"Self.Category\"><NavigationPropertyBinding Path=\"Products\" Target=\"Products\"/></EntitySet>" +
-    @"<EntitySet Name=\"Products\" EntityType=\"Self.Product\"><NavigationPropertyBinding Path=\"Category\" Target=\"Categories\"/>" + apply + @"</EntitySet>" +
+    @"<EntitySet Name=\"Products\" EntityType=\"Self.Product\"><NavigationPropertyBinding Path=\"Category\" Target=\"Categories\"/>" + apply +
+    @"<Annotation Term=\"Capabilities.UpdateRestrictions\"><Record><PropertyValue Property=\"FilterSegmentSupported\" Bool=\"true\"/></Record></Annotation>" +
+    @"<Annotation Term=\"Capabilities.DeleteRestrictions\"><Record><PropertyValue Property=\"FilterSegmentSupported\" Bool=\"true\"/></Record></Annotation>" +
+    @"</EntitySet>" +
     @"<EntitySet Name=\"Documents\" EntityType=\"Self.Document\"/>" +
     @"<EntitySet Name=\"Ledger\" EntityType=\"Self.Entry\">" +
     @"<Annotation Term=\"Capabilities.InsertRestrictions\"><Record><PropertyValue Property=\"Insertable\" Bool=\"false\"/></Record></Annotation>" +
@@ -181,6 +184,7 @@ var OISShopContext = @"https://shop.test/odata/$metadata#";
 
     [description setType:[ODataIncrementalStore storeType]];
     [description setOption:_transport forKey:ODataIncrementalStoreTransportOption];
+    [description setOption:YES forKey:CPPersistentHistoryTrackingKey];
     [psc addPersistentStoreWithDescription:description completionHandler:function(aDescription, addError)
     {
         added = YES;
@@ -1067,6 +1071,208 @@ var OISShopContext = @"https://shop.test/odata/$metadata#";
     [self assertNull:slices];
     [self assert:ODataIncrementalStoreErrorUnsupportedRequest equals:[failure code]];
     [self assert:[] equals:[self methodsSince:before] message:@"not asked"];
+}
+
+/* --- batch updates and deletes ---------------------------------------- */
+
+// PORT: a batch request is prepared by the store before the context
+// executes it (ODataIncrementalStore.j, "batch updates and deletes").
+// The result, or nil with _lastError.
+- (id)batch:(CPPersistentStoreRequest)request
+{
+    var answered = NO;
+
+    _lastError = nil;
+    [_store prepareRequest:request withContext:_context completionHandler:function(error)
+    {
+        answered = YES;
+        _lastError = error;
+    }];
+    [_transport deliver];
+    [self assertTrue:answered message:@"the store did not answer"];
+
+    if (_lastError != nil)
+        return nil;
+
+    var error = nil,
+        result = [_context executeRequest:request error:@ref(error)];
+
+    _lastError = error;
+
+    return result;
+}
+
+- (CPArray)sortedProducts
+{
+    var rows = [self products];
+
+    for (var i = 0; i < rows.length; i++)
+        rows[i]["Category"] = { "ID": rows[i]["Category"]["ID"] };
+
+    [self get:@"products" path:@"Products" query:{ "$orderby": "ID", "$expand": "Category($select=ID)" }
+         body:{ "@odata.context": OISShopContext + "Products", "value": rows }];
+
+    var fetch = [CPFetchRequest fetchRequestWithEntityName:@"Product"];
+
+    [fetch setSortDescriptors:[[CPSortDescriptor sortDescriptorWithKey:@"id" ascending:YES]]];
+
+    return [self found:fetch];
+}
+
+// Core Data's batch requests, through the client: one PATCH or DELETE of
+// each member a filter segment selects, with the objects' IDs back and
+// their rows kept, merged into a context as a store's batch results are;
+// what a filter segment cannot say, each object fetched and written
+// (ODataServiceTests.m's -testClientBatchUpdatesAndDeletes).
+- (void)testClientBatchUpdatesAndDeletes
+{
+    [self open];
+
+    var products = [self sortedProducts];
+
+    [self assert:5 equals:[products count]];
+
+    [_transport on:@"update-each"
+           request:{ "method": "PATCH", "path": "Products/$filter(@f)/$each", "query": { "@f": "Price gt 20" },
+                     "body": { "Stock": 5, "Name": "Hot" }, "headers": { "Prefer": "return=representation" } }
+          response:{ "status": 200, "body": { "@odata.context": OISShopContext + "Products", "value": [
+              { "ID": 4, "Name": "Hot", "Price": 22, "Stock": 5 }, { "ID": 5, "Name": "Hot", "Price": 21.35, "Stock": 5 }] } }];
+
+    var update = [CPBatchUpdateRequest batchUpdateRequestWithEntityName:@"Product"];
+
+    [update setPredicate:[CPPredicate predicateWithFormat:@"price > 20"]];
+    [update setPropertiesToUpdate:@{ @"stock": [CPExpression expressionForConstantValue:5], @"name": @"Hot" }];
+    [update setResultType:CPUpdatedObjectIDsResultType];
+
+    var updated = [self batch:update];
+
+    [self assertNotNull:updated message:[_lastError description]];
+    [self assertHit:@"update-each"];
+    [self assert:2 equals:[[updated result] count]];
+    [self assert:CPUpdatedObjectIDsResultType equals:[updated resultType]];
+    [CPManagedObjectContext mergeChangesFromRemoteContextSave:@{ CPUpdatedObjectsKey: [updated result] } intoContexts:[_context]];
+    [self assert:[40, 15, 15, 5, 5] equals:[products valueForKey:@"stock"]];
+    [self assert:@"Hot" equals:[products[4] valueForKey:@"name"]];
+
+    // The update is a transaction of the store's history.
+    var error = nil,
+        history = [[_context executeRequest:[CPPersistentHistoryChangeRequest fetchHistoryAfterToken:nil] error:@ref(error)] result];
+
+    [self assert:1 equals:[history count] message:[error description]];
+    [self assert:2 equals:[[history[0] changes] count]];
+    [self assert:[@"name", @"stock"] equals:[[[[[[history[0] changes] firstObject] updatedProperties] allObjects] valueForKey:@"name"] sortedArrayUsingSelector:@selector(compare:)]];
+
+    // Prepared once, answered once.
+    [self assertNull:[_context executeRequest:update error:@ref(error)]];
+    [self assert:ODataIncrementalStoreErrorUnsupportedRequest equals:[error code]];
+
+    // The objects deleted, known by the keys in the removed entries.
+    [_transport on:@"delete-each"
+           request:{ "method": "DELETE", "path": "Products/$filter(@f)/$each", "query": { "@f": "Stock eq 5" }, "headers": { "Prefer": "return=representation" } }
+          response:{ "status": 200, "body": { "@odata.context": OISShopContext + "Products/$delta", "value": [
+              { "@removed": { "reason": "deleted" }, "@id": "Products(4)", "ID": 4 },
+              { "@removed": { "reason": "deleted" }, "@id": "Products(5)", "ID": 5 }] } }];
+
+    var few = [CPFetchRequest fetchRequestWithEntityName:@"Product"];
+
+    [few setPredicate:[CPPredicate predicateWithFormat:@"stock == 5"]];
+
+    var remove = [[CPBatchDeleteRequest alloc] initWithFetchRequest:few];
+
+    [remove setResultType:CPBatchDeleteResultTypeObjectIDs];
+
+    var deleted = [self batch:remove];
+
+    [self assertNotNull:deleted message:[_lastError description]];
+    [self assertHit:@"delete-each"];
+    [self assert:[CPSet setWithArray:[[products[3] objectID], [products[4] objectID]]] equals:[CPSet setWithArray:[deleted result]]];
+    [CPManagedObjectContext mergeChangesFromRemoteContextSave:@{ CPDeletedObjectsKey: [deleted result] } intoContexts:[_context]];
+    [self assertTrue:[products[4] isDeleted] || [products[4] managedObjectContext] == nil message:@"merged: gone from the context"];
+
+    // By object ID (SELF IN them: a filter too).
+    [_transport on:@"delete-by-id"
+           request:{ "method": "DELETE", "path": "Products/$filter(@f)/$each", "query": { "@f": "ID eq 2" } }
+          response:{ "status": 200, "body": { "value": [{ "@removed": { "reason": "deleted" }, "@id": "Products(2)", "ID": 2 }] } }];
+
+    var byID = [[CPBatchDeleteRequest alloc] initWithObjectIDs:[[products[1] objectID]]];
+
+    [byID setResultType:CPBatchDeleteResultTypeCount];
+    [self assert:1 equals:[[self batch:byID] result] message:[_lastError description]];
+    [self assertHit:@"delete-by-id"];
+
+    // A limit, which a filter segment cannot say: the object fetched,
+    // then deleted at its own URL.
+    [self get:@"last" path:@"Products" query:{ "$orderby": "ID desc", "$top": "1", "$expand": "Category($select=ID)" }
+         body:{ "@odata.context": OISShopContext + "Products", "value": [{ "ID": 3, "Name": "Aniseed Syrup", "Price": 10, "Stock": 15, "Category": { "ID": 2 } }] }];
+    [_transport on:@"delete-3" request:{ "method": "DELETE", "path": "Products(3)" } response:{ "status": 204 }];
+
+    var last = [CPFetchRequest fetchRequestWithEntityName:@"Product"];
+
+    [last setSortDescriptors:[[CPSortDescriptor sortDescriptorWithKey:@"id" ascending:NO]]];
+    [last setFetchLimit:1];
+
+    var limited = [[CPBatchDeleteRequest alloc] initWithFetchRequest:last];
+
+    [limited setResultType:CPBatchDeleteResultTypeCount];
+    [self assert:1 equals:[[self batch:limited] result] message:[_lastError description]];
+    [self assertHit:@"delete-3"];
+
+    // A value computed from each row is no value to send.
+    var before = [[_transport requests] count];
+
+    [update setPropertiesToUpdate:@{ @"price": [CPExpression expressionWithFormat:@"price * 2"] }];
+    [self assertNull:[self batch:update]];
+    [self assert:ODataIncrementalStoreErrorUnsupportedRequest equals:[_lastError code]];
+
+    // Nor is a relationship one.
+    [update setPropertiesToUpdate:@{ @"category": [CPNull null] }];
+    [self assertNull:[self batch:update]];
+    [self assert:ODataIncrementalStoreErrorUnsupportedRequest equals:[_lastError code]];
+
+    // What the service says it does not delete is not asked for.
+    var entries = [[CPBatchDeleteRequest alloc] initWithFetchRequest:[CPFetchRequest fetchRequestWithEntityName:@"Entry"]];
+
+    [self assertNull:[self batch:entries]];
+    [self assert:ODataIncrementalStoreErrorNotAllowedByService equals:[_lastError code]];
+    [self assert:[] equals:[self methodsSince:before] message:@"not asked"];
+
+    // Four transactions: the update and the three deletes.
+    [self assert:4 equals:[_store _lastHistoryTransactionNumber]];
+}
+
+// A 4.0 service has no filter segment: the objects are fetched, and each
+// is written, in one change set.
+- (void)testBatchUpdatesWriteEachObjectWhereThereIsNoFilterSegment
+{
+    [self openVersion:@"4.0" apply:@""];
+
+    var products = [self sortedProducts];
+
+    // Read, so that they are no faults for the rows to fill later.
+    [self assert:[40, 15, 15, 55, 0] equals:[products valueForKey:@"stock"]];
+
+    [self get:@"over-20" path:@"Products" query:{ "$filter": "Price gt 20", "$expand": "Category($select=ID)" }
+         body:{ "@odata.context": OISShopContext + "Products", "value": [
+             { "ID": 4, "Name": "Cajun Seasoning", "Price": 22, "Stock": 55, "Category": { "ID": 2 } },
+             { "ID": 5, "Name": "Gumbo Mix", "Price": 21.35, "Stock": 0, "Category": { "ID": 2 } }] }];
+    [_transport on:@"patch-4" request:{ "method": "PATCH", "path": "Products(4)", "body": { "Stock": 5 } } response:{ "status": 204 }];
+    [_transport on:@"patch-5" request:{ "method": "PATCH", "path": "Products(5)", "body": { "Stock": 5 } }
+          response:{ "status": 200, "body": { "@odata.context": OISShopContext + "Products/$entity", "ID": 5, "Name": "Gumbo Mix", "Price": 21.35, "Stock": 5 } }];
+
+    var update = [CPBatchUpdateRequest batchUpdateRequestWithEntityName:@"Product"];
+
+    [update setPredicate:[CPPredicate predicateWithFormat:@"price > 20"]];
+    [update setPropertiesToUpdate:@{ @"stock": 5 }];
+    [update setResultType:CPUpdatedObjectsCountResultType];
+
+    var updated = [self batch:update];
+
+    [self assertNotNull:updated message:[_lastError description]];
+    [self assert:2 equals:[updated result]];
+    [self assertHit:@"patch-4"];
+    [self assertHit:@"patch-5"];
+    [self assert:[2] equals:[_transport batches] message:@"one change set of the two"];
+    [self assert:55 equals:[products[3] valueForKey:@"stock"] message:@"no context is changed"];
 }
 
 @end

@@ -32,6 +32,7 @@
 @import "ODataExpression.j"
 @import "ODataApply.j"
 @import "ODataQueryBuilder.j"
+@import "ODataHistory.j"
 
 ODataIncrementalStoreType = @"ODataIncrementalStore";
 
@@ -215,7 +216,43 @@ function OISCastInContext(context)
 
 @end
 
-// LATER: batch updates and deletes (OISBatchUpdateResult, OISBatchDeleteResult).
+/* A batch update's or delete's result: what the store found, as the
+   request asked for it. */
+@implementation OISBatchUpdateResult : CPBatchUpdateResult
+{
+    id  _storeResult     @accessors(property=storeResult);
+    int _storeResultType @accessors(property=storeResultType);
+}
+
+- (id)result
+{
+    return [self storeResult];
+}
+
+- (int)resultType
+{
+    return [self storeResultType];
+}
+
+@end
+
+@implementation OISBatchDeleteResult : CPBatchDeleteResult
+{
+    id  _storeResult     @accessors(property=storeResult);
+    int _storeResultType @accessors(property=storeResultType);
+}
+
+- (id)result
+{
+    return [self storeResult];
+}
+
+- (int)resultType
+{
+    return [self storeResultType];
+}
+
+@end
 
 /* A plain JavaScript object answers no message. */
 function OISIsPending(value)
@@ -459,6 +496,8 @@ function OISSetKeyPath(row, keyPath, value)
     CDValueMap          _assigned;    /* temporary ID -> the permanent ID its POST gave */
     BOOL                _savePrepared;
     BOOL                _batchRefused;
+    ODataHistoryLog     _history;     /* with CPPersistentHistoryTrackingKey */
+    CPArray             _batchResults; /* port only: batch updates and deletes prepared: {request, result} */
 }
 
 + (CPString)storeType
@@ -527,6 +566,7 @@ function OISSetKeyPath(row, keyPath, value)
     _answers = [];
     _assigned = [CDValueMap map];
     _savePrepared = NO;
+    _batchResults = [];
 
     return self;
 }
@@ -622,7 +662,8 @@ function OISSetKeyPath(row, keyPath, value)
     [storeMetadata setObject:[[self class] storeType] forKey:CPStoreTypeKey];
     [self setMetadata:storeMetadata];
 
-    // LATER: persistent history (ODataHistoryLog).
+    if ([[[self options] objectForKey:CPPersistentHistoryTrackingKey] boolValue])
+        _history = [[ODataHistoryLog alloc] initWithStoreID:uuid];
 
     return YES;
 }
@@ -684,6 +725,27 @@ function OISSetKeyPath(row, keyPath, value)
 
     if ([request requestType] === CPSaveRequestType)
         return [self _prepareSave:request context:context then:handler];
+
+    if ([request requestType] === CPBatchUpdateRequestType && [request isKindOfClass:[CPBatchUpdateRequest class]])
+        return [self _prepareBatch:request work:function(then)
+        {
+            [self executeBatchUpdate:request context:context then:then];
+        }
+        then:handler];
+
+    if ([request requestType] === CPBatchDeleteRequestType && [request isKindOfClass:[CPBatchDeleteRequest class]])
+        return [self _prepareBatch:request work:function(then)
+        {
+            [self executeBatchDelete:request context:context then:then];
+        }
+        then:handler];
+
+    /* The history is here: nothing to ask the service. */
+    if ([request isKindOfClass:[CPPersistentHistoryChangeRequest class]])
+        return setTimeout(function()
+        {
+            handler(nil);
+        }, 0);
 
     handler(OISError(ODataIncrementalStoreErrorUnsupportedRequest, @"Unsupported CPPersistentStoreRequest"));
 }
@@ -841,7 +903,24 @@ function OISSetKeyPath(row, keyPath, value)
         return [self executeSave:request error:error];
     }
 
-    // LATER: batch updates and deletes, persistent history.
+    if (([request requestType] === CPBatchUpdateRequestType && [request isKindOfClass:[CPBatchUpdateRequest class]]) ||
+        ([request requestType] === CPBatchDeleteRequestType && [request isKindOfClass:[CPBatchDeleteRequest class]]))
+        return [self _batchResultFor:request error:error];
+
+    if ([request isKindOfClass:[CPPersistentHistoryChangeRequest class]])
+    {
+        if (_history == nil)
+        {
+            if (error)
+                @deref(error) = OISError(ODataIncrementalStoreErrorUnsupportedRequest,
+                    @"Persistent history tracking is not enabled on this store (CPPersistentHistoryTrackingKey).");
+
+            return nil;
+        }
+
+        return [_history resultForRequest:request error:error];
+    }
+
     if (error)
         @deref(error) = OISError(ODataIncrementalStoreErrorUnsupportedRequest, @"Unsupported CPPersistentStoreRequest");
 
@@ -2820,7 +2899,16 @@ function OISSetKeyPath(row, keyPath, value)
 
 /* --- history ---------------------------------------------------------- */
 
-// LATER: persistent history (-_historyTrackingEnabled, -_lastHistoryTransactionNumber).
+/* FreeCoreData's coordinator asks a store these for its history token. */
+- (BOOL)_historyTrackingEnabled
+{
+    return _history != nil;
+}
+
+- (int)_lastHistoryTransactionNumber
+{
+    return [_history lastTransactionNumber] || 0;
+}
 
 /* A save, as a transaction; and what the store now knows of the rows the
    save touched, for -fetchRemoteChangesWithCompletionHandler:. */
@@ -2885,11 +2973,328 @@ function OISSetKeyPath(row, keyPath, value)
             [rows removeObjectForKey:deleted[index]];
     }
 
-    // LATER: persistent history (ODataHistoryLog's -recordInserted:updated:deleted:author:contextName:).
+    [_history recordInserted:inserted updated:updated deleted:deleted author:[context transactionAuthor] contextName:[context name]];
 }
 
-// LATER: batch updates and deletes (-executeBatchUpdate:context:error:,
-// -executeBatchDelete:context:error:, -writeEach:..., -sendEach:...).
+/* --- batch updates and deletes ---------------------------------------- */
+
+/* CPBatchUpdateRequest and CPBatchDeleteRequest (4.01's collection writes,
+   Part 1 sections 11.4.13-14): PATCH or DELETE of Set/$filter(@f)/$each,
+   where the set's Capabilities say it takes a filter segment (and a cast
+   one, for a sub-entity); elsewhere, or for what a filter segment cannot
+   say (a limit, $search, application time), the objects are fetched and
+   each is written, in one change set. As with Core Data's own stores, no
+   context is changed: merge the result's object IDs into those that need
+   them (CPUpdatedObjectsKey, CPDeletedObjectsKey,
+   +mergeChangesFromRemoteContextSave:intoContexts:).
+
+   PORT: a context hands a batch request straight to
+   -executeRequest:withContext:error:, which is to answer at once, and has
+   no way to ask a store that takes its time first (FreeCoreData for
+   Cappuccino's -_executeBatchRequest:error:; a fetch has
+   CPAsynchronousFetchRequest and a save -saveWithCompletionHandler:). So
+   the application asks the store to prepare the request itself,
+   [store prepareRequest:batch withContext:context completionHandler:],
+   and executes it in the handler, with the same request: the work is done
+   when it is prepared, and its result kept for the request. A request
+   executed without that is refused. */
+
+/* Port only: the request's work, and its result kept: handler(error). */
+- (void)_prepareBatch:(CPPersistentStoreRequest)request work:(Function)work then:(Function)handler
+{
+    work(function(result, error)
+    {
+        if (result == nil)
+            return handler(error);
+
+        _batchResults.push({ request: request, result: result });
+        handler(nil);
+    });
+}
+
+/* Port only: what was prepared for the request, once. */
+- (id)_batchResultFor:(CPPersistentStoreRequest)request error:(@ref)error
+{
+    for (var index = 0; index < _batchResults.length; index++)
+        if (_batchResults[index].request === request)
+            return _batchResults.splice(index, 1)[0].result;
+
+    if (error)
+        @deref(error) = OISError(ODataIncrementalStoreErrorUnsupportedRequest,
+            @"The service has not been asked: prepare the batch request first (-prepareRequest:withContext:completionHandler:).");
+
+    return nil;
+}
+
+/* (Port only: -executeBatchUpdate:context:error:, answered later:
+   handler(result, error).) */
+- (void)executeBatchUpdate:(CPBatchUpdateRequest)request context:(CPManagedObjectContext)context then:(Function)handler
+{
+    var entity = [request entity] || [[[[self persistentStoreCoordinator] managedObjectModel] entitiesByName] objectForKey:[request entityName]],
+        restrictions = [self capability:@"Capabilities.UpdateRestrictions" forEntity:entity];
+
+    if (OISIsRecord(restrictions) && OISRefused([restrictions objectForKey:@"Updatable"]))
+        return handler(nil, [self notAllowed:@"update" entity:entity term:@"UpdateRestrictions"]);
+
+    var body = @{},
+        names = [],
+        keys = [[request propertiesToUpdate] allKeys] || [];
+
+    for (var index = 0; index < keys.length; index++)
+    {
+        /* PORT: a CPDictionary's key is a name, never a property description. */
+        var key = keys[index],
+            name = (key.isa !== undefined && [key isKindOfClass:[CPPropertyDescription class]]) ? [key name] : key,
+            property = [[entity propertiesByName] objectForKey:name],
+            value = [[request propertiesToUpdate] objectForKey:key];
+
+        if (value != nil && value.isa !== undefined && [value isKindOfClass:[CPExpression class]])
+        {
+            if ([value expressionType] !== CPConstantValueExpressionType)
+                return handler(nil, OISError(ODataIncrementalStoreErrorUnsupportedRequest,
+                    [CPString stringWithFormat:@"%@.%@: a batch update sends a value to each; %@ is not one", [entity name], name, value]));
+
+            value = [value constantValue];
+        }
+
+        if (value === [CPNull null])
+            value = nil;
+
+        /* Attributes, as Core Data's own batch updates take. */
+        if (![property isKindOfClass:[CPAttributeDescription class]])
+            return handler(nil, OISError(ODataIncrementalStoreErrorUnsupportedRequest,
+                [CPString stringWithFormat:@"%@.%@: a batch update sets attributes", [entity name], name]));
+
+        if ([_mapper attributeHoldsDynamicProperties:property])
+        {
+            /* Each entry set on every object; the rest left as they are,
+               which one PATCH cannot know. */
+            if (value == nil || value.isa === undefined || ![value isKindOfClass:[CPDictionary class]])
+                return handler(nil, OISError(ODataIncrementalStoreErrorUnsupportedRequest,
+                    [CPString stringWithFormat:@"%@.%@: a batch update sets dynamic properties from a dictionary of them (CPNull removes one)", [entity name], name]));
+
+            [[_mapper values] addDynamicProperties:value toJSON:body];
+            names.push(name);
+            continue;
+        }
+
+        [body setObject:(value != nil) ? [[_mapper values] JSONForCoreDataValue:value attribute:property] : [CPNull null] forKey:[_mapper propertyForAttribute:property]];
+        names.push(name);
+    }
+
+    var fetch = [CPFetchRequest fetchRequestWithEntityName:[entity name]];
+
+    [fetch setEntity:entity];
+    [fetch setPredicate:[request predicate]];
+    [fetch setIncludesSubentities:[request includesSubentities]];
+
+    [self writeEach:@"PATCH" fetch:fetch body:body restrictions:restrictions context:context then:function(objectIDs, error)
+    {
+        if (objectIDs == nil)
+            return handler(nil, error);
+
+        var updated = [CDValueMap map];
+
+        for (var index = 0; index < objectIDs.length; index++)
+            [updated setObject:names forKey:objectIDs[index]];
+
+        [self recordInserted:[] updated:updated deleted:[] context:context];
+
+        var result = [[OISBatchUpdateResult alloc] init];
+
+        [result setStoreResultType:[request resultType]];
+        [result setStoreResult:([request resultType] === CPUpdatedObjectIDsResultType) ? objectIDs
+                             : (([request resultType] === CPUpdatedObjectsCountResultType) ? objectIDs.length : YES)];
+        handler(result, nil);
+    }];
+}
+
+/* (Port only: -executeBatchDelete:context:error:, answered later:
+   handler(result, error).) */
+- (void)executeBatchDelete:(CPBatchDeleteRequest)request context:(CPManagedObjectContext)context then:(Function)handler
+{
+    var fetch = [[request fetchRequest] copy],
+        entity = [self resolvedEntity:fetch];
+
+    if (entity == nil)
+        return handler(nil, OISError(ODataIncrementalStoreErrorMissingEntitySet, [fetch entityName] || @"Unknown"));
+
+    var restrictions = [self capability:@"Capabilities.DeleteRestrictions" forEntity:entity];
+
+    if (OISIsRecord(restrictions) && OISRefused([restrictions objectForKey:@"Deletable"]))
+        return handler(nil, [self notAllowed:@"delete" entity:entity term:@"DeleteRestrictions"]);
+
+    [fetch setEntity:entity];
+    [fetch setResultType:CPManagedObjectResultType];
+
+    [self writeEach:@"DELETE" fetch:fetch body:nil restrictions:restrictions context:context then:function(objectIDs, error)
+    {
+        if (objectIDs == nil)
+            return handler(nil, error);
+
+        for (var index = 0; index < objectIDs.length; index++)
+            [self forgetObjectID:objectIDs[index]];
+
+        [self recordInserted:[] updated:[CDValueMap map] deleted:objectIDs context:context];
+
+        var result = [[OISBatchDeleteResult alloc] init];
+
+        [result setStoreResultType:[request resultType]];
+        [result setStoreResult:([request resultType] === CPBatchDeleteResultTypeObjectIDs) ? objectIDs
+                             : (([request resultType] === CPBatchDeleteResultTypeCount) ? objectIDs.length : YES)];
+        handler(result, nil);
+    }];
+}
+
+/* PATCH (with the body) or DELETE each object the fetch selects: the
+   object IDs of those written; their rows, updated, kept.
+   (Port only: answered later, handler(objectIDs, error).) */
+- (void)writeEach:(CPString)method fetch:(CPFetchRequest)fetch body:(CPDictionary)body restrictions:(id)restrictions context:(CPManagedObjectContext)context then:(Function)handler
+{
+    var entity = [self resolvedEntity:fetch],
+        error = nil,
+        options = [_builder optionsForFetch:fetch entity:entity error:@ref(error)];
+
+    if (options == nil)
+        return handler(nil, error);
+
+    var root = entity;
+
+    while ([root superentity] != nil)
+        root = [root superentity];
+
+    var segments = [[_client configuration] version] === @"4.01" &&
+                   OISIsRecord(restrictions) && [restrictions objectForKey:@"FilterSegmentSupported"] === YES &&
+                   (entity === root || [restrictions objectForKey:@"TypecastSegmentSupported"] === YES),
+        /* A filter segment says which, and nothing else: not how many, nor
+           a search, nor a time ($select and $expand are only what a read
+           reads). */
+        filterOnly = ![options search] && ![[options apply] count] && ![[options compute] count] && ![[options temporalText] count] &&
+                     ![fetch fetchLimit] && ![fetch fetchOffset] && ([fetch includesSubentities] || ![[entity subentities] count]);
+
+    /* The members' changed relationships are read again. */
+    _members = [CDValueMap map];
+    _related = [CDValueMap map];
+    _answers = [];
+
+    if (segments && filterOnly)
+        return [self sendEach:method entity:entity filter:[options filter] body:body then:handler];
+
+    var ids = [fetch copy];
+
+    [ids setEntity:entity];
+    [ids setResultType:CPManagedObjectIDResultType];
+
+    [self _read:ids entity:entity context:context then:function(found, readError)
+    {
+        if (found == nil)
+            return handler(nil, readError);
+
+        var objectIDs = found.objectIDs,
+            operations = [];
+
+        var operationFor = function(oid)
+        {
+            return [self _operation:function(makeError)
+            {
+                var url = [self editURLForObjectID:oid error:makeError];
+
+                return (url != nil) ? [_client requestWithMethod:method URL:url body:body etag:nil error:makeError] : nil;
+            }
+            done:function(response, next)
+            {
+                var json = [[response data] length] ? [response JSONWithError:nil] : nil;
+
+                if (OISIsObject(json))
+                    [self cacheNodeForObjectID:oid entity:[oid entity] payload:json error:nil];
+                else
+                    [self discardCachedRowsForObjectIDs:[oid]];
+
+                next(nil);
+            }
+            objectID:oid];
+        };
+
+        for (var index = 0; index < objectIDs.length; index++)
+            operations.push(operationFor(objectIDs[index]));
+
+        [self _sendOperations:operations then:function(failure, failed)
+        {
+            if (failure != nil)
+                return handler(nil, failure);
+
+            /* Port only: what was read to know which rows is the fetch's
+               answer no longer. */
+            _answers = [];
+            handler(objectIDs, nil);
+        }];
+    }];
+}
+
+/* One request for them all: the rows it answers with are those written,
+   entities for an update and removed entries, with their keys, for a
+   delete.  (Port only: answered later, handler(objectIDs, error).) */
+- (void)sendEach:(CPString)method entity:(CPEntityDescription)entity filter:(ODataExpression)filter body:(CPDictionary)body then:(Function)handler
+{
+    var path = [_mapper collectionPathForEntity:entity],
+        each = [[ODataMutableQueryOptions alloc] init],
+        error = nil;
+
+    if (filter != nil)
+    {
+        var aliases = @{};
+
+        [aliases setObject:filter forKey:@"f"];
+        [each setAliases:aliases];
+        path = path + @"/$filter(@f)";
+    }
+
+    var url = [_builder URLForPath:path + @"/$each" options:each error:@ref(error)],
+        request = (url != nil) ? [_client requestWithMethod:method URL:url body:body etag:nil error:@ref(error)] : nil;
+
+    if (request == nil)
+        return handler(nil, error);
+
+    [request setValue:@"return=representation" forHTTPHeaderField:@"Prefer"];
+
+    [self _send:request then:function(response, failure)
+    {
+        if (response == nil)
+            return handler(nil, failure);
+
+        var jsonError = nil,
+            json = [[response data] length] ? [response JSONWithError:@ref(jsonError)] : {};
+
+        if (!OISIsObject(json))
+            return handler(nil, jsonError);
+
+        [self noteMessagesIn:json URL:url objectID:nil];
+
+        var objectIDs = [],
+            rows = Array.isArray(json["value"]) ? json["value"] : [];
+
+        for (var index = 0; index < rows.length; index++)
+        {
+            var row = rows[index];
+
+            if (!OISIsObject(row))
+                continue;
+
+            var idError = nil,
+                oid = [self objectIDFromPayload:row entity:entity error:@ref(idError)];
+
+            if (oid == nil)
+                return handler(nil, idError);
+
+            if (row["@odata.removed"] === undefined && row["@removed"] === undefined)
+                [self cacheNodeForObjectID:oid entity:[oid entity] payload:row error:nil];
+
+            objectIDs.push(oid);
+        }
+
+        handler(objectIDs, nil);
+    }];
+}
 
 /* --- remote changes --------------------------------------------------- */
 
@@ -3232,8 +3637,22 @@ function OISSetKeyPath(row, keyPath, value)
         if (deleted.length)
             [info setObject:[CPSet setWithArray:deleted] forKey:CPDeletedObjectIDsKey];
 
-        // LATER: persistent history - the changes as a transaction by
-        // ODataRemoteChangesAuthor, and CPPersistentStoreRemoteChangeNotification for it.
+        var transaction = [_history recordInserted:inserted updated:updated deleted:deleted author:ODataRemoteChangesAuthor contextName:nil];
+
+        if (transaction != nil && [[[self options] objectForKey:CPPersistentStoreRemoteChangeNotificationPostOptionKey] boolValue])
+        {
+            var remote = @{};
+
+            [remote setObject:[self identifier] || @"" forKey:CPStoreUUIDKey];
+            [remote setObject:[transaction token] forKey:CPPersistentHistoryTokenKey];
+
+            if ([self URL] != nil)
+                [remote setObject:[self URL] forKey:@"storeURL"];
+
+            [[CPNotificationCenter defaultCenter] postNotificationName:CPPersistentStoreRemoteChangeNotification
+                                                                object:[self persistentStoreCoordinator] userInfo:remote];
+        }
+
         handler([CPNotification notificationWithName:CPManagedObjectContextDidSaveObjectIDsNotification object:self userInfo:info], nil);
     };
 

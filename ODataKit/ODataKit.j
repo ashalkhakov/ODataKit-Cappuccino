@@ -20,5 +20,6 @@
 @import "ODataQuery.j"
 @import "ODataPredicateTranslator.j"
 @import "ODataQueryBuilder.j"
+@import "ODataHistory.j"
 @import "ODataIncrementalStore.j"
 @import "ODataStreamTransfer.j"
