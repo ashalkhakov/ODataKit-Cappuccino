@@ -132,23 +132,32 @@ var OISTransferDownload = 0,
 // the end, on its queue; the requests between on a thread of their own.)
 - (void)startWithTarget:(id)target action:(SEL)action
 {
+    var returned = NO;
+
     var deliver = function()
     {
+        // The action comes later, never before this returns: what the
+        // store kept is answered at once, and what failed before a request.
+        if (!returned)
+        {
+            returned = YES;
+            setTimeout(deliver, 0);
+
+            return;
+        }
+
         [self finish];
 
         if (target != nil && action != nil)
             [target performSelector:action withObject:self];
     };
 
-    if (![self prepare])
-    {
-        // never before it returns
-        setTimeout(deliver, 0);
+    if ([self prepare])
+        [self performThen:deliver];
+    else
+        deliver();
 
-        return;
-    }
-
-    [self performThen:deliver];
+    returned = YES;
 }
 
 // MARK: - The steps
@@ -245,7 +254,7 @@ var OISTransferDownload = 0,
             if (_upload == nil)
             {
                 _error = OISError(ODataIncrementalStoreErrorNoStream, @"Nothing to upload");
-                setTimeout(then, 0);
+                then();
                 break;
             }
 

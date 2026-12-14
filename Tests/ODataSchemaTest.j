@@ -383,12 +383,6 @@ var OIS401CSDL =
     [self assertFalse:[offSchema keyAsSegmentSupported]];
 }
 
-// LATER: the store - a fetch of Animals fails before any row is read:
-// ODataIncrementalStore.j hands the value coder a complex value (Home, an
-// Edm.ComplexType known from the schema) as the plain JavaScript object
-// JSON.parse gave it, and ODataValue.j's -decode:edm:typeName:... reads a
-// CPDictionary there ("Cannot read properties of undefined (reading
-// 'method_msgSend')"). Neither file is this test's.
 - (void)testKeyAsSegmentAddressesEntitiesByKeySegments
 {
     var error = nil,
@@ -461,12 +455,6 @@ var OIS401CSDL =
     [self assert:@"Ann" equals:[[staff firstObject] valueForKey:@"name"]];
 }
 
-// LATER: the store - a fetch of Animals fails before any row is read:
-// ODataIncrementalStore.j hands the value coder a complex value (Home, an
-// Edm.ComplexType known from the schema) as the plain JavaScript object
-// JSON.parse gave it, and ODataValue.j's -decode:edm:typeName:... reads a
-// CPDictionary there ("Cannot read properties of undefined (reading
-// 'method_msgSend')"). Neither file is this test's.
 - (void)testRowsOfADerivedTypeAreObjectsOfTheSubentity
 {
     var animals = [self fetch:@"Animal" where:nil];
@@ -555,12 +543,6 @@ var OIS401CSDL =
     return nil;
 }
 
-// LATER: the store - a fetch of Animals fails before any row is read:
-// ODataIncrementalStore.j hands the value coder a complex value (Home, an
-// Edm.ComplexType known from the schema) as the plain JavaScript object
-// JSON.parse gave it, and ODataValue.j's -decode:edm:typeName:... reads a
-// CPDictionary there ("Cannot read properties of undefined (reading
-// 'method_msgSend')"). Neither file is this test's.
 - (void)testComplexValuesAndCollectionsAreDictionariesAndArrays
 {
     var animals = [self fetch:@"Animal" where:nil],
@@ -592,12 +574,6 @@ var OIS401CSDL =
     [self assertNull:[okapi valueForKey:@"pastHomes"]];
 }
 
-// LATER: the store - a fetch of Animals fails before any row is read:
-// ODataIncrementalStore.j hands the value coder a complex value (Home, an
-// Edm.ComplexType known from the schema) as the plain JavaScript object
-// JSON.parse gave it, and ODataValue.j's -decode:edm:typeName:... reads a
-// CPDictionary there ("Cannot read properties of undefined (reading
-// 'method_msgSend')"). Neither file is this test's.
 - (void)testPredicatesReachIntoComplexValuesAndCollections
 {
     var predicate = [CPPredicate predicateWithFormat:@"home.zone == %@ AND ANY nicknames == %@ AND ANY pastHomes.opened < %@",
@@ -608,12 +584,6 @@ var OIS401CSDL =
     [self assertHit:@"animals-structured-filter.json"];
 }
 
-// LATER: the store - a fetch of Animals fails before any row is read:
-// ODataIncrementalStore.j hands the value coder a complex value (Home, an
-// Edm.ComplexType known from the schema) as the plain JavaScript object
-// JSON.parse gave it, and ODataValue.j's -decode:edm:typeName:... reads a
-// CPDictionary there ("Cannot read properties of undefined (reading
-// 'method_msgSend')"). Neither file is this test's.
 - (void)testAChangedComplexValueIsWrittenWhole
 {
     var zebra = [self animalNamed:@"Zebra" in:[self fetch:@"Animal" where:nil]],

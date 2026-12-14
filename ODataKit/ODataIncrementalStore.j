@@ -1953,44 +1953,64 @@ function OISSetKeyPath(row, keyPath, value)
         if (found == nil)
             return handler(nil, error);
 
-        var out = [],
-            properties = [fetch propertiesToFetch] || [];
+        var properties = [fetch propertiesToFetch] || [],
+            through = [];
 
-        for (var index = 0; index < found.objectIDs.length; index++)
+        /* PORT: what a key path goes through (category.name) is read
+           first: ODataKit's objects read it as they are asked, which here
+           cannot wait. */
+        for (var each = 0; each < properties.length; each++)
         {
-            var object = [context objectWithID:found.objectIDs[index]],
-                row = @{};
+            var keyPath = OISKeyPathOf(properties[each]);
 
-            for (var each = 0; each < properties.length; each++)
-            {
-                /* An attribute, a key path, or an expression to evaluate. */
-                var property = properties[each],
-                    keyPath = OISKeyPathOf(property),
-                    value = nil;
-
-                try
-                {
-                    value = (keyPath != nil) ? [object valueForKeyPath:keyPath] : [[property expression] expressionValueWithObject:object context:nil];
-                }
-                catch (exception)
-                {
-                    value = nil;   /* a null operand */
-                }
-
-                /* PORT: arithmetic on nil is NaN here, where Cocoa's raises. */
-                if (typeof value === "number" && isNaN(value))
-                    value = nil;
-
-                var name = (typeof property === "string") ? property : [property name];
-
-                if (value != nil && value !== [CPNull null])
-                    [row setObject:value forKey:name];
-            }
-
-            out.push(row);
+            if (keyPath != nil && keyPath.indexOf(".") !== -1 && through.indexOf(keyPath) === -1 &&
+                ![_mapper attributeHoldsDynamicProperties:[[entity attributesByName] objectForKey:keyPath.split(".")[0]]])
+                through.push(keyPath);
         }
 
-        handler({ rows: out }, nil);
+        [self _valuesAtKeyPaths:through ofObjectIDs:found.objectIDs context:context then:function(read, readError)
+        {
+            if (read == nil)
+                return handler(nil, readError);
+
+            var out = [];
+
+            for (var index = 0; index < found.objectIDs.length; index++)
+            {
+                var object = [context objectWithID:found.objectIDs[index]],
+                    row = @{};
+
+                for (var each = 0; each < properties.length; each++)
+                {
+                    /* An attribute, a key path, or an expression to evaluate. */
+                    var property = properties[each],
+                        keyPath = OISKeyPathOf(property),
+                        value = nil;
+
+                    try
+                    {
+                        value = (keyPath != nil) ? [object valueForKeyPath:keyPath] : [[property expression] expressionValueWithObject:object context:nil];
+                    }
+                    catch (exception)
+                    {
+                        value = nil;   /* a null operand */
+                    }
+
+                    /* PORT: arithmetic on nil is NaN here, where Cocoa's raises. */
+                    if (typeof value === "number" && isNaN(value))
+                        value = nil;
+
+                    var name = (typeof property === "string") ? property : [property name];
+
+                    if (value != nil && value !== [CPNull null])
+                        [row setObject:value forKey:name];
+                }
+
+                out.push(row);
+            }
+
+            handler({ rows: out }, nil);
+        }];
     }];
 }
 
