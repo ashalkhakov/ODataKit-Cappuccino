@@ -95,8 +95,7 @@ heeds the service's Capabilities, groups and aggregates (`$apply`, or here
 where the service has none), computes (`$compute`), keeps an open type's
 dynamic properties, transfers streams and media entities
 (`ODataStreamTransfer`), and reads what changed at the service (delta
-links); it does batch updates and deletes (prepared by the store, then
-executed), and keeps Core Data's persistent history of its saves and of
+links); it does batch updates and deletes (`-executeRequest:completionHandler:`), and keeps Core Data's persistent history of its saves and of
 the service's changes. Not yet: serving requests, operation calls,
 tracing.
 

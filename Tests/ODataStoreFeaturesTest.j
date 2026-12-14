@@ -1075,29 +1075,21 @@ var OISShopContext = @"https://shop.test/odata/$metadata#";
 
 /* --- batch updates and deletes ---------------------------------------- */
 
-// PORT: a batch request is prepared by the store before the context
-// executes it (ODataIncrementalStore.j, "batch updates and deletes").
 // The result, or nil with _lastError.
 - (id)batch:(CPPersistentStoreRequest)request
 {
-    var answered = NO;
+    var answered = NO,
+        result = nil;
 
     _lastError = nil;
-    [_store prepareRequest:request withContext:_context completionHandler:function(error)
+    [_context executeRequest:request completionHandler:function(answer, error)
     {
         answered = YES;
+        result = answer;
         _lastError = error;
     }];
     [_transport deliver];
     [self assertTrue:answered message:@"the store did not answer"];
-
-    if (_lastError != nil)
-        return nil;
-
-    var error = nil,
-        result = [_context executeRequest:request error:@ref(error)];
-
-    _lastError = error;
 
     return result;
 }

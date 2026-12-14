@@ -43,15 +43,13 @@ object is for, and what is not here yet.
   file of its stream directory; a page has no files, so the store keeps
   the bytes for as long as it is open and their media ETag is current, and
   `ODataStreamTransfer` gives `data` where ODataKit's gives `fileURL`.
-- **A batch request is prepared by its sender.** A context hands a
-  `CPBatchUpdateRequest` or a `CPBatchDeleteRequest` straight to
-  `-executeRequest:withContext:error:`, to be answered at once, and has
-  no asynchronous way round as a fetch and a save have. So the
-  application asks the store first, `[store prepareRequest:batch
-  withContext:context completionHandler:]`, and executes the same request
-  through the context in the handler: the PATCH or DELETE is sent when the
-  request is prepared, and its result is kept for the request, once. One
-  executed without that is refused. A history request needs no service
+- **A batch request is executed with a handler.** `-[CPManagedObjectContext
+  executeRequest:error:]` is to answer at once, which this store cannot,
+  so a `CPBatchUpdateRequest` or a `CPBatchDeleteRequest` is executed with
+  the port's `[context executeRequest:batch completionHandler:]`: the
+  store is asked to prepare it (the PATCH or DELETE is sent then, and its
+  result kept for the request, once), and the context executes it when it
+  has. One executed without being prepared is refused. A history request needs no service
   and is answered at once.
 - **The history is the store's, in memory.** With
   `CPPersistentHistoryTrackingKey` each save, batch update, batch delete

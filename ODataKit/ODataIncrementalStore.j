@@ -3065,16 +3065,11 @@ function OISSetKeyPath(row, keyPath, value)
    them (CPUpdatedObjectsKey, CPDeletedObjectsKey,
    +mergeChangesFromRemoteContextSave:intoContexts:).
 
-   PORT: a context hands a batch request straight to
-   -executeRequest:withContext:error:, which is to answer at once, and has
-   no way to ask a store that takes its time first (FreeCoreData for
-   Cappuccino's -_executeBatchRequest:error:; a fetch has
-   CPAsynchronousFetchRequest and a save -saveWithCompletionHandler:). So
-   the application asks the store to prepare the request itself,
-   [store prepareRequest:batch withContext:context completionHandler:],
-   and executes it in the handler, with the same request: the work is done
-   when it is prepared, and its result kept for the request. A request
-   executed without that is refused. */
+   The work is done when the request is prepared, and its result kept
+   for the request: an application executes one with the port's
+   -[CPManagedObjectContext executeRequest:completionHandler:], which
+   asks the store to prepare it first.  One executed with
+   -executeRequest:error: alone, which is to answer at once, is refused. */
 
 /* Port only: the request's work, and its result kept: handler(error). */
 - (void)_prepareBatch:(CPPersistentStoreRequest)request work:(Function)work then:(Function)handler
