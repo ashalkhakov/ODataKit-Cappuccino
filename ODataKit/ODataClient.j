@@ -8,10 +8,12 @@
  */
 
 // Requests go out through a transport and come back by target-action (an
-// ODataExchange). That half of ODataKit's client is all there is here: in
-// a browser nothing may wait, so the synchronous methods, which wait on a
-// condition for the exchange to finish, are not translated. Each is
-// marked where it was.
+// ODataExchange). In a browser nothing may wait, so ODataKit's synchronous
+// methods, which wait on a condition for the exchange to finish and return
+// what it gave, give it to a handler here instead: -sendRequest:error: is
+// -sendRequest:completionHandler:, whose handler is handler(response,
+// error), and so on. Each is marked "PORT" where it is, and does what
+// ODataKit's does, in its order.
 //
 // LATER: tracing - OTelKit's spans (OISTracedWire, -tracer,
 // -spanNameFor:) are left out.
@@ -26,8 +28,27 @@
 @import "ODataValue.j"
 @import "ODataBatch.j"
 
-// LATER: not translated, it waits - OISWaiter, the target of the
-// synchronous methods.
+// PORT: ODataKit's waits on a condition until the exchange has finished;
+// this one is told, and tells a function.
+@implementation OISWaiter : CPObject
+{
+    Function _finished;
+}
+
+- (id)initWithFunction:(Function)finished
+{
+    if (self = [super init])
+        _finished = finished;
+
+    return self;
+}
+
+- (void)exchangeDidFinish:(ODataExchange)exchange
+{
+    _finished(exchange);
+}
+
+@end
 
 // A request the service accepted to answer later (202): its status
 // monitor, polled until it answers, within the configuration's asyncTimeout.
@@ -129,7 +150,6 @@ var OISRemovingPercentEncoding = function(/* CPString */ text)
 // The URL without $expand's items behind a type cast (a derived type's
 // own navigation properties, Ns.Type/Nav), which a service may not take
 // (ODataKit's before 0.3.11 answers 501); nil when it has none.
-// LATER: not translated, it waits - who asks for it, -sendRequest:error:.
 var OISURLWithoutCastExpansions = function(/* CPURL */ url)
 {
     // The URL's query, taken apart and put together by hand: Cappuccino
@@ -188,7 +208,6 @@ var OISURLWithoutCastExpansions = function(/* CPURL */ url)
     // nil: ODataDefaultTransport().
     id                 _transport     @accessors(property=transport);
     // A service refused $expand's type casts: left out from then on.
-    // LATER: not translated, it waits - set and read by -sendRequest:error:.
     BOOL               _castExpansionsRefused;
     // PORT: the requests of each change set on its way, by its exchange's
     // UID. ODataKit keeps them in the exchange's context, which is safe
@@ -415,18 +434,207 @@ var OISURLWithoutCastExpansions = function(/* CPURL */ url)
 {
 }
 
-// LATER: not translated, it waits: -waitFor:error:
-// LATER: not translated, it waits: -sendRequest:error: (and with it the
-// asking again without $expand's type casts once a service refused them)
-// LATER: not translated, it waits: -sendRequestOnce:error: (and with it
-// the repeat of a repeatable request that got no answer, the second try
-// with a fresh token after a 401, and expectedCredentials as the recovery
-// suggestion of a 401 that stands)
-// LATER: not translated, it waits: -JSONAtURL:error:
-// LATER: not translated, it waits: -JSONAtURL:headers:error:
-// LATER: not translated, it waits: -textAtURL:error:
-// LATER: not translated, it waits: -sendJSONMethod:URL:body:etag:error:
-// LATER: not translated, it waits: -sendChangeSet:error:
+// PORT: start(waiter) sends, with the waiter as its target; handler(exchange,
+// error) when it has finished. ODataKit's gives up at a deadline of its
+// own; here the transport's timeout is the only one.
+- (void)waitFor:(Function)start completionHandler:(Function)handler
+{
+    var waiter = [[OISWaiter alloc] initWithFunction:function(exchange)
+    {
+        if ([exchange error])
+            return handler(nil, [exchange error]);
+
+        handler(exchange, nil);
+    }];
+
+    start(waiter);
+}
+
+// Any read: a derived type's to-ones, asked for behind its cast
+// ($expand=Ns.Type/Nav), refused (400, 501): asked again without them, and
+// left out from then on; each is then read when it is asked for.
+// PORT: -sendRequest:error:, handler(response, error).
+- (void)sendRequest:(CPURLRequest)request completionHandler:(Function)handler
+{
+    var read = ([request HTTPMethod] || @"GET") === @"GET",
+        plain = read && _castExpansionsRefused ? OISURLWithoutCastExpansions([request URL]) : nil;
+
+    if (plain)
+    {
+        var without = [request copy];
+
+        [without setURL:plain];
+        request = without;
+    }
+
+    [self sendRequestOnce:request completionHandler:function(response, failure)
+    {
+        var status = [[[failure userInfo] objectForKey:ODataErrorHTTPStatusKey] intValue];
+
+        plain = read && !response && (status == 400 || status == 501) ? OISURLWithoutCastExpansions([request URL]) : nil;
+
+        if (!plain)
+            return handler(response, response ? nil : failure);
+
+        _castExpansionsRefused = YES;
+
+        var without = [request copy];
+
+        [without setURL:plain];
+        [self sendRequestOnce:without completionHandler:function(again, againFailure)
+        {
+            handler(again, again ? nil : againFailure);
+        }];
+    }];
+}
+
+// PORT: -sendRequestOnce:error:, handler(response, error).
+- (void)sendRequestOnce:(CPURLRequest)request completionHandler:(Function)handler
+{
+    // Its repeatability headers once, so that a repeat is the same request.
+    var prepared = [request copy];
+
+    [_configuration applyToRequest:prepared];
+    request = prepared;
+
+    var send = function(aRequest, then)
+    {
+        [self waitFor:function(waiter)
+        {
+            return [self sendRequest:aRequest target:waiter action:@selector(exchangeDidFinish:)];
+        } completionHandler:function(exchange, failure)
+        {
+            then([exchange response], failure);
+        }];
+    };
+
+    var again = 0;
+
+    var answered = function(response, failure)
+    {
+        // No answer at all to a repeatable request: sent again, the same.
+        if (again < 2 && !response && [request valueForHTTPHeaderField:@"Repeatability-Request-ID"] &&
+            [[failure userInfo] objectForKey:ODataErrorHTTPStatusKey] == nil)
+        {
+            again++;
+
+            return send(request, answered);
+        }
+
+        var refused = !response && [[[failure userInfo] objectForKey:ODataErrorHTTPStatusKey] intValue] == 401;
+
+        var finish = function(response, failure, refused)
+        {
+            // Refused still: what the service would take, as $metadata says.
+            var expected = refused ? [_configuration expectedCredentials] : nil;
+
+            if (expected)
+            {
+                var info = [[failure userInfo] mutableCopy];
+
+                [info setObject:expected forKey:CPLocalizedRecoverySuggestionErrorKey];
+                failure = [CPError errorWithDomain:[failure domain] code:[failure code] userInfo:info];
+            }
+
+            handler(response, response ? nil : failure);
+        };
+
+        // Refused: once more, with a fresh token from the provider.
+        if (refused && [_configuration refreshCredentials])
+        {
+            var fresh = [request copy];
+
+            [fresh setValue:nil forHTTPHeaderField:@"Authorization"];
+
+            return send(fresh, function(response, failure)
+            {
+                finish(response, failure, !response && [[[failure userInfo] objectForKey:ODataErrorHTTPStatusKey] intValue] == 401);
+            });
+        }
+
+        finish(response, failure, refused);
+    };
+
+    send(request, answered);
+}
+
+// PORT: -JSONAtURL:error:, handler(json, error). JSON is JavaScript's own;
+// CPNull for 204 No Content.
+- (void)JSONAtURL:(CPURL)url completionHandler:(Function)handler
+{
+    [self JSONAtURL:url headers:nil completionHandler:handler];
+}
+
+// PORT: -JSONAtURL:headers:error:, handler(json, error).
+- (void)JSONAtURL:(CPURL)url headers:(CPDictionary)headers completionHandler:(Function)handler
+{
+    var req = [CPURLRequest requestWithURL:url],
+        names = [headers allKeys] || [];
+
+    [req setHTTPMethod:@"GET"];
+
+    for (var i = 0; i < [names count]; i++)
+        [req setValue:[headers objectForKey:names[i]] forHTTPHeaderField:names[i]];
+
+    [self sendRequest:req completionHandler:function(response, error)
+    {
+        if (!response)
+            return handler(nil, error);
+
+        if ([response status] == 204)
+            return handler([CPNull null], nil);
+
+        var jsonError = nil,
+            json = [response JSONWithError:@ref(jsonError)];
+
+        handler(json, json == nil ? jsonError : nil);
+    }];
+}
+
+// PORT: -textAtURL:error:, handler(text, error).
+- (void)textAtURL:(CPURL)url completionHandler:(Function)handler
+{
+    var req = [CPURLRequest requestWithURL:url];
+
+    [req setHTTPMethod:@"GET"];
+    [req setValue:@"text/plain" forHTTPHeaderField:@"Accept"];
+
+    [self sendRequest:req completionHandler:function(response, error)
+    {
+        if (!response)
+            return handler(nil, error);
+
+        handler([response data] || @"", nil);
+    }];
+}
+
+// PORT: -sendJSONMethod:URL:body:etag:error:, handler(response, error).
+- (void)sendJSONMethod:(CPString)method
+                   URL:(CPURL)url
+                  body:(id)body
+                  etag:(CPString)etag
+     completionHandler:(Function)handler
+{
+    var error = nil,
+        req = [self requestWithMethod:method URL:url body:body etag:etag error:@ref(error)];
+
+    if (!req)
+        return handler(nil, error);
+
+    [self sendRequest:req completionHandler:handler];
+}
+
+// PORT: -sendChangeSet:error:, handler(responses, error).
+- (void)sendChangeSet:(CPArray)requests completionHandler:(Function)handler
+{
+    [self waitFor:function(waiter)
+    {
+        return [self sendChangeSet:requests target:waiter action:@selector(exchangeDidFinish:)];
+    } completionHandler:function(exchange, error)
+    {
+        handler([exchange responses], error);
+    }];
+}
 
 // Sends the requests as one change set of a $batch: they succeed or fail
 // together. Reports as -sendRequest:target:action: does, with the
@@ -614,6 +822,19 @@ var OISURLWithoutCastExpansions = function(/* CPURL */ url)
     return req;
 }
 
-// LATER: not translated, it waits: -metadataWithError:
+// PORT: -metadataWithError:, handler(metadata, error).
+- (void)metadataWithCompletionHandler:(Function)handler
+{
+    var url = [CPURL URLWithString:[[_configuration serviceRoot] absoluteString] + @"$metadata"],
+        req = [CPURLRequest requestWithURL:url];
+
+    [req setHTTPMethod:@"GET"];
+    [req setValue:@"application/xml" forHTTPHeaderField:@"Accept"];
+
+    [self sendRequest:req completionHandler:function(response, error)
+    {
+        handler([response data], response ? nil : error);
+    }];
+}
 
 @end

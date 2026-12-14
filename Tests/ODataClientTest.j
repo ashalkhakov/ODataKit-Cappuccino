@@ -3,7 +3,9 @@
  * ODataKit for Cappuccino
  *
  * The asynchronous client over the snapshot transport. Not a translation:
- * ODataKit tests its client through the store, which waits.
+ * ODataKit tests its client through the store, which waits, and its
+ * retries against its own service (ODataServiceTests.m), which is not
+ * here: a scripted transport answers as that service does.
  * Copyright (C) 2026 OIS contributors
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
@@ -15,6 +17,59 @@
 @import "../ODataKit/ODataError.j"
 @import "../ODataKit/ODataBatch.j"
 @import "ODataSnapshotTransport.j"
+
+// The retries: a service that is whatever the test says. Each request is
+// kept, and answered by the function: [status, body], or nil for no answer
+// at all (the transport's error).
+@implementation OISScriptedTransport : CPObject
+{
+    CPArray  _requests @accessors(property=requests);
+    Function _answer   @accessors(property=answer);
+}
+
+- (void)startExchange:(ODataExchange)exchange
+{
+    if (!_requests)
+        _requests = [];
+
+    _requests.push([exchange request]);
+
+    var answer = _answer([exchange request], _requests.length);
+
+    if (!answer)
+        [exchange setError:[CPError errorWithDomain:@"OISScriptedTransport" code:1 userInfo:@{ CPLocalizedDescriptionKey: @"The connection was lost" }]];
+    else
+    {
+        [exchange setData:answer[1]];
+        [exchange setURLResponse:[[ODataURLResponse alloc] initWithURL:[[exchange request] URL] statusCode:answer[0] HTTPVersion:@"HTTP/1.1"
+                                                          headerFields:@{ @"Content-Type": @"application/json" }]];
+    }
+
+    [exchange finish];
+}
+
+@end
+
+// Gives the tokens it holds, a fresh one when asked to refresh; keeps what
+// it was asked (ODataServiceTests.m's).
+@implementation OISTokenProvider : CPObject
+{
+    CPString _token      @accessors(property=token);
+    CPString _freshToken @accessors(property=freshToken);
+    CPArray  _asked      @accessors(property=asked);
+}
+
+- (CPString)accessTokenForAuthorization:(id)authorization refresh:(BOOL)refresh
+{
+    if (!_asked)
+        _asked = [];
+
+    _asked.push(!!refresh);
+
+    return refresh ? _freshToken : _token;
+}
+
+@end
 
 @implementation ODataClientTest : OJTestCase
 {
@@ -550,6 +605,269 @@
     [basic applyToRequest:request];
     [self assert:36 equals:[request valueForHTTPHeaderField:@"Repeatability-Request-ID"].length];
     [self assertTrue:/^[A-Z][a-z]{2}, \d\d [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d GMT$/.test([request valueForHTTPHeaderField:@"Repeatability-First-Sent"])];
+}
+
+#pragma mark - Retries (ODataKit's -sendRequest:error:)
+
+- (ODataClient)clientOf:(OISScriptedTransport)service options:(CPDictionary)options
+{
+    var client = [[ODataClient alloc] initWithConfiguration:[[ODataConfiguration alloc] initWithURL:[CPURL URLWithString:@"https://odata.test/svc/"] options:options]];
+
+    [client setTransport:service];
+
+    return client;
+}
+
+// A service that takes no $expand behind a type cast (ODataKit's before
+// 0.3.11 answered 501) is asked again without, and not asked with again.
+- (void)testAReadIsAskedAgainWithoutExpandCasts
+{
+    var statuses = [501, 400];
+
+    for (var s = 0; s < statuses.length; s++)
+    {
+        var service = [[OISScriptedTransport alloc] init],
+            client = [self clientOf:service options:nil],
+            answers = [];
+
+        [service setAnswer:function(request)
+        {
+            var query = decodeURIComponent([[request URL] absoluteString]);
+
+            if (query.indexOf(@"Default.Reminder/") != -1)
+                return [statuses[s], @"{\"error\":{\"code\":\"501\",\"message\":\"$expand=Default.Reminder/Event is not supported\"}}"];
+
+            return [200, @"{\"value\":[]}"];
+        }];
+
+        var url = [CPURL URLWithString:@"https://odata.test/svc/Items?$select=Id&$expand=Owner($select=Id),Default.Reminder/Event($select=Id;$expand=Place)&$top=5"];
+
+        [client JSONAtURL:url completionHandler:function(json, error)
+        {
+            answers.push([json, error]);
+        }];
+
+        [self assert:1 equals:answers.length];
+        [self assertNull:answers[0][1] message:[answers[0][1] description]];
+        [self assertTrue:Array.isArray(answers[0][0]["value"])];
+        [self assert:2 equals:[service requests].length];
+        [self assert:@"https://odata.test/svc/Items?$select=Id&$expand=Owner%28%24select%3DId%29&$top=5" equals:[[[service requests][1] URL] absoluteString]];
+
+        // From then on the casts are left out before asking.
+        [client JSONAtURL:url completionHandler:function(json, error)
+        {
+            answers.push([json, error]);
+        }];
+        [self assert:3 equals:[service requests].length message:@"asked once"];
+        [self assertTrue:decodeURIComponent([[[service requests][2] URL] absoluteString]).indexOf(@"Default.Reminder") == -1];
+
+        // An $expand of casts only goes altogether.
+        [client JSONAtURL:[CPURL URLWithString:@"https://odata.test/svc/Items?$expand=Default.Reminder/Event"] completionHandler:function(json, error)
+        {
+        }];
+        [self assert:@"https://odata.test/svc/Items" equals:[[[service requests][3] URL] absoluteString]];
+    }
+}
+
+// What is refused for another reason stays refused, and a write is not
+// asked again.
+- (void)testARefusalThatIsNotOfCastsStands
+{
+    var service = [[OISScriptedTransport alloc] init],
+        client = [self clientOf:service options:nil],
+        failure = nil;
+
+    [service setAnswer:function(request)
+    {
+        return [400, @"{\"error\":{\"code\":\"Bad\",\"message\":\"No.\"}}"];
+    }];
+
+    [client JSONAtURL:[CPURL URLWithString:@"https://odata.test/svc/Items?$expand=Owner"] completionHandler:function(json, error)
+    {
+        failure = error;
+    }];
+    [self assert:1 equals:[service requests].length];
+    [self assert:ODataIncrementalStoreErrorHTTP + 400 equals:[failure code]];
+    [self assert:@"No." equals:[failure localizedDescription]];
+
+    failure = nil;
+    [client sendJSONMethod:@"POST" URL:[CPURL URLWithString:@"https://odata.test/svc/Items?$expand=Default.Reminder/Event"] body:{ "Id": 1 } etag:nil
+         completionHandler:function(response, error)
+    {
+        failure = error;
+    }];
+    [self assert:2 equals:[service requests].length message:@"a POST is not a read"];
+    [self assertNotNull:failure];
+}
+
+// A repeatable request that gets no answer at all is sent again, the same
+// (OData Repeatable Requests), up to twice.
+- (void)testARepeatableRequestWithNoAnswerIsSentAgain
+{
+    var service = [[OISScriptedTransport alloc] init],
+        client = [self clientOf:service options:nil],
+        lost = 1,
+        answer = nil,
+        failure = nil;
+
+    [[client configuration] setRepeatable:YES];
+    [service setAnswer:function(request, count)
+    {
+        return count <= lost ? nil : [201, @"{\"Id\":7}"];
+    }];
+
+    var post = function()
+    {
+        answer = nil;
+        failure = nil;
+        [client sendJSONMethod:@"POST" URL:[CPURL URLWithString:@"https://odata.test/svc/Items"] body:{ "Name": "x" } etag:nil
+             completionHandler:function(response, error)
+        {
+            answer = response;
+            failure = error;
+        }];
+    };
+
+    post();
+    [self assertNull:failure message:[failure description]];
+    [self assert:201 equals:[answer status]];
+    [self assert:2 equals:[service requests].length];
+
+    var first = [[service requests][0] valueForHTTPHeaderField:@"Repeatability-Request-ID"];
+
+    [self assertTrue:[first length] > 0];
+    [self assert:first equals:[[service requests][1] valueForHTTPHeaderField:@"Repeatability-Request-ID"] message:@"the same request"];
+    [self assert:[[service requests][0] valueForHTTPHeaderField:@"Repeatability-First-Sent"]
+          equals:[[service requests][1] valueForHTTPHeaderField:@"Repeatability-First-Sent"]];
+
+    // Three times in all, then the failure is the caller's.
+    [service setRequests:[]];
+    lost = 5;
+    post();
+    [self assertNull:answer];
+    [self assert:ODataIncrementalStoreErrorTransport equals:[failure code]];
+    [self assert:3 equals:[service requests].length];
+
+    // A read has no repeatability, and neither has a service that does not say so.
+    [service setRequests:[]];
+    [client JSONAtURL:[CPURL URLWithString:@"https://odata.test/svc/Items"] completionHandler:function(json, error)
+    {
+    }];
+    [self assert:1 equals:[service requests].length];
+    [[client configuration] setRepeatable:NO];
+    [service setRequests:[]];
+    post();
+    [self assert:1 equals:[service requests].length];
+
+    // An answer that is an error is an answer.
+    [[client configuration] setRepeatable:YES];
+    [service setRequests:[]];
+    [service setAnswer:function(request)
+    {
+        return [409, @"{\"error\":{\"code\":\"Taken\",\"message\":\"Taken.\"}}"];
+    }];
+    post();
+    [self assert:1 equals:[service requests].length];
+    [self assert:ODataIncrementalStoreErrorHTTP + 409 equals:[failure code]];
+}
+
+// Refused (401): once more, with a fresh token from the provider.
+- (void)testARefusedRequestIsSentAgainWithRefreshedCredentials
+{
+    var service = [[OISScriptedTransport alloc] init],
+        provider = [[OISTokenProvider alloc] init],
+        client = [self clientOf:service options:@{ ODataIncrementalStoreCredentialProviderOption: provider }],
+        answer = nil,
+        failure = nil;
+
+    [provider setToken:@"stale"];
+    [provider setFreshToken:@"fresh"];
+    [service setAnswer:function(request)
+    {
+        return [request valueForHTTPHeaderField:@"Authorization"] === @"Bearer fresh" ? [200, @"{\"ok\":true}"]
+                                                                                      : [401, @"{\"error\":{\"code\":\"401\",\"message\":\"Sign in.\"}}"];
+    }];
+
+    var get = function()
+    {
+        answer = nil;
+        failure = nil;
+        [client JSONAtURL:[CPURL URLWithString:@"https://odata.test/svc/Items"] completionHandler:function(json, error)
+        {
+            answer = json;
+            failure = error;
+        }];
+    };
+
+    // $metadata has not said how the service signs in, so the first request
+    // carries nothing; refused, the provider is asked for a token.
+    get();
+    [self assert:2 equals:[service requests].length];
+    [self assertNull:[[service requests][0] valueForHTTPHeaderField:@"Authorization"]];
+    [self assert:@"Bearer stale" equals:[[service requests][1] valueForHTTPHeaderField:@"Authorization"]];
+    [self assert:ODataIncrementalStoreErrorHTTP + 401 equals:[failure code] message:@"refused still: once more only"];
+    [self assert:[NO] equals:[provider asked]];
+
+    // The token it gave is refused: a fresh one.
+    [service setRequests:[]];
+    get();
+    [self assertNull:failure message:[failure description]];
+    [self assert:true equals:answer["ok"]];
+    [self assert:2 equals:[service requests].length];
+    [self assert:@"Bearer stale" equals:[[service requests][0] valueForHTTPHeaderField:@"Authorization"]];
+    [self assert:@"Bearer fresh" equals:[[service requests][1] valueForHTTPHeaderField:@"Authorization"]];
+    [self assert:[NO, YES] equals:[provider asked]];
+
+    // The fresh token is the one from then on.
+    get();
+    [self assert:3 equals:[service requests].length];
+    [self assert:@"Bearer fresh" equals:[[service requests][2] valueForHTTPHeaderField:@"Authorization"]];
+
+    // A provider with nothing new: the refusal stands, asked once.
+    [service setRequests:[]];
+    [service setAnswer:function(request)
+    {
+        return [401, @"{\"error\":{\"code\":\"401\",\"message\":\"Sign in.\"}}"];
+    }];
+    get();
+    [self assertNull:answer];
+    [self assert:ODataIncrementalStoreErrorHTTP + 401 equals:[failure code]];
+    [self assert:1 equals:[service requests].length message:@"no token it has not tried"];
+
+    // No provider: nothing to refresh.
+    service = [[OISScriptedTransport alloc] init];
+    [service setAnswer:function(request)
+    {
+        return [401, @"{}"];
+    }];
+    client = [self clientOf:service options:nil];
+    get();
+    [self assert:1 equals:[service requests].length];
+    [self assert:ODataIncrementalStoreErrorHTTP + 401 equals:[failure code]];
+}
+
+- (void)testTextAndMetadataComeToAHandler
+{
+    var service = [[OISScriptedTransport alloc] init],
+        client = [self clientOf:service options:nil],
+        got = [];
+
+    [service setAnswer:function(request)
+    {
+        return [200, [[[request URL] absoluteString] hasSuffix:@"$metadata"] ? @"<edmx/>" : @"42"];
+    }];
+    [client textAtURL:[CPURL URLWithString:@"https://odata.test/svc/Items/$count"] completionHandler:function(text, error)
+    {
+        got.push(text);
+    }];
+    [client metadataWithCompletionHandler:function(metadata, error)
+    {
+        got.push(metadata);
+    }];
+    [self assert:[@"42", @"<edmx/>"] equals:got];
+    [self assert:@"text/plain" equals:[[service requests][0] valueForHTTPHeaderField:@"Accept"]];
+    [self assert:@"https://odata.test/svc/$metadata" equals:[[[service requests][1] URL] absoluteString]];
+    [self assert:@"application/xml" equals:[[service requests][1] valueForHTTPHeaderField:@"Accept"]];
 }
 
 @end
