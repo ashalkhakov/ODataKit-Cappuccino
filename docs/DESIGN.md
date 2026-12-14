@@ -36,7 +36,18 @@ object is for, and what is not here yet.
   `OISJSONObjects()` turns the first into the second where a payload's
   value goes to the coder, and `OISJSONText()` writes either as text.
 - **Bodies are strings**: an exchange's data, a request's body, a resource
-  identifier's `data`, `$metadata`.
+  identifier's `data`, `$metadata`. A stream alone is bytes: its download
+  asks with `Accept: */*`, which `ODataXHRTransport` answers with a
+  `Uint8Array`, and its upload's body goes as it is given.
+- **A stream is kept in memory.** ODataKit keeps a downloaded stream in a
+  file of its stream directory; a page has no files, so the store keeps
+  the bytes for as long as it is open and their media ETag is current, and
+  `ODataStreamTransfer` gives `data` where ODataKit's gives `fileURL`.
+- **What a key path goes through is read first.** Grouping, aggregating
+  and computing here (where the service has no `$apply` or `$compute`)
+  read each row's `category.name` from the rows the store keeps;
+  ODataKit's objects fetch what is missing as they are asked, and here
+  the store reads it before it answers (`-_valuesAtKeyPaths:…`).
 - **An answer turns the run loop.** An answer comes from the network, not
   from an event of the user's, and in a browser no one turns Cappuccino's
   run loop for it; what the store's callers leave there (a context's
@@ -53,7 +64,8 @@ object is for, and what is not here yet.
 
 | Object | Role | Knows / decides / does | Works with |
 |---|---|---|---|
-| `ODataIncrementalStore` | coordinator | Knows the rows, members, ETags and edit links it has read. Decides the order of a save's requests and what a failure means (a 412 or 404 is a save conflict). Prepares fetches, rows, relationships and saves, then answers Core Data from what it read. | client, mapper, query builder, schema |
+| `ODataIncrementalStore` | coordinator | Knows the rows, members, ETags, edit links and streams it has read, what the service does not serve of each object, and each tracked set's rows and delta link. Decides the order of a save's requests, what a failure means (a 412 or 404 is a save conflict), what the service's Capabilities let it send and what is then done here (sorting, paging, counting, grouping, computing), and what a save may not send (`Validation.*`). Prepares fetches, rows, relationships and saves, then answers Core Data from what it read; posts the service's `Core.Messages` as a notification; reads what changed at the service. | client, mapper, query builder, schema, `ODataAggregation` |
+| `ODataStreamTransfer` | service provider | One download, upload or removal of an object's stream, or a new media entity made by its stream; tells its target when it is done, with the bytes, the content type, the media ETag or the error. | store |
 | `ODataClient` | service provider | Sends a request with the configuration's headers and reports the response or the error to a target. Sends requests as one change set of a `$batch`, multipart or JSON, and reports a response a request, or the error of the one that failed. Makes a JSON request with its ETag. | configuration, transport, `ODataExchange`, `ODataBatchPart` |
 | `ODataBatchPart` | information holder | One HTTP message of a batch: a request or a response, its headers, body and Content-ID. `ODataBatch.j`'s functions write and read the bodies. | client |
 | `ODataExchange` | information holder | One request and what came of it; tells its target once. | transport, client |
@@ -82,11 +94,14 @@ kept as `later_test…`.
 - `ODataModelBuilder` (a model from a schema, and its version check),
   `ODataCSDL` (CSDL in JSON), `ODataRegex` (LIKE and MATCHES are refused),
   `ODataFunctionExpression` and `ODataSortDescriptor`.
-- In the store: capabilities and `Validation.*` checks before sending,
-  `Core.Messages`, grouping and aggregation (`$apply`), `$compute`,
-  dynamic properties of open types, streams and media entities, what the
-  service does not serve, change tracking, batch updates and deletes,
-  persistent history, tracing.
+- In the store: batch updates and deletes and persistent history (the
+  port's `CPBatchUpdateRequest`, `CPBatchDeleteRequest` and
+  `CPPersistentHistory…` are not on its master yet; `ODataHistoryTest.j`
+  keeps what asks for them), tracing (OTelKit's spans, here and in the
+  client), keys the client gives, and `Repeatability.Supported`. Of the
+  `Validation` vocabulary the store checks `MultipleOf` and `Constraint`
+  before it sends; the rest (`Minimum`, `Pattern`…) is the generated
+  model's validation in ODataKit, so `ODataModelBuilder`'s.
 - The service side (`ODataService`, `ODataPredicateBuilder`), which most of
   `ODataPredicatePairTest.j` needs.
 - A page on another origin than its service: the service has to answer
@@ -105,6 +120,21 @@ kept as `later_test…`.
 - Blocks are functions; out-parameters are `@ref`; the classes' private
   state has accessors, there being no class extensions.
 - A boolean key literal is `true`, where ODataKit's is `1`.
+- What waits in ODataKit answers later here, with ODataKit's name where
+  one fits: `-fetchRemoteChangesWithCompletionHandler:` (the notification,
+  or the error), `-performTemporalAction:…completionHandler:` (the slices,
+  or the error), and `ODataStreamTransfer`'s target and action, which are
+  ODataKit's own; its `-download:`, `-uploadFile:contentType:error:` and
+  `-remove:` are not here. An upload is `-uploadData:contentType:target:
+  action:` (a string, a `Uint8Array`, an `ArrayBuffer` or a `Blob`), and
+  `-removeWithTarget:action:` is the port's.
+- `ODataIncrementalStoreStreamDirectoryOption` is kept for its name and
+  does nothing.
+- The store's tests of capabilities, messages, grouping, computing,
+  dynamic properties, streams and what is not served are ODataKit's
+  `ODataServiceTests.m` cases asked of a service written down in the test
+  (`Tests/ODataStoreFeaturesTest.j`, `Tests/OISScriptedTransport.j`), there
+  being no `ODataService` here to ask.
 
 ## Cappuccino
 
