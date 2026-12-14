@@ -13,6 +13,7 @@
 @import "ODataValue.j"
 @import "ODataSchema.j"
 @import "ODataExpression.j"
+@import "ODataRegex.j"
 
 
 @global ODataUserInfoType
@@ -114,26 +115,6 @@ var OISObjectFromJSON = function(value)
     }
 
     return value;
-};
-
-// PORT: ODataRegex is not translated (LATER: ODataRegex), and here its
-// +matchesPatternFindingECMAScript:error: needs none of it: OData's
-// pattern is ECMAScript's, and Cappuccino's MATCHES reads its pattern as a
-// JavaScript RegExp, so no dialect is written into another. The pattern
-// that finds it anywhere in the text, the whole of which MATCHES tests;
-// nil for what is no pattern.
-var OISMatchesPatternFindingECMAScript = function(pattern)
-{
-    try
-    {
-        new RegExp(pattern);
-    }
-    catch (exception)
-    {
-        return nil;
-    }
-
-    return @"[\\s\\S]*(?:" + pattern + @")[\\s\\S]*";
 };
 
 var OISViolation = function(object, key, message)
@@ -691,9 +672,8 @@ var OISAddNameProblems = function(entities, problems)
         if (!text)
             return nil;
 
-        // ECMAScript's, found anywhere, as MATCHES reads it (a RegExp; see
-        // OISMatchesPatternFindingECMAScript above).
-        var anywhere = OISMatchesPatternFindingECMAScript(apply[1]);
+        // ECMAScript's, found anywhere, as MATCHES reads it.
+        var anywhere = [ODataRegex matchesPatternFindingECMAScript:apply[1] error:nil];
 
         if (anywhere == nil)
             return nil;

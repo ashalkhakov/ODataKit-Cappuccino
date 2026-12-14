@@ -29,9 +29,7 @@
 
 @import "ODataError.j"
 @import "OISXML.j"
-
-// LATER: ODataCSDL.j - CSDL JSON (4.01), which +schemaWithData:error: reads
-// as the CSDL XML it says the same as.
+@import "ODataCSDL.j"
 
 // CAPPUCCINO: `a ?: b` is `a != nil ? a : b`, not `a || b`: an empty
 // string, 0 and NO are values.
@@ -890,11 +888,10 @@ function ODataSchemaSpelling(/* CPString */ name, /* CPDictionary | CPSet | CPAr
 
     if (at < [csdl length] && csdl.charAt(at) === "{")
     {
-        // LATER: ODataCSDL.j - csdl = [ODataCSDL XMLDataForJSONData:csdl error:error].
-        if (error)
-            @deref(error) = OISError(ODataIncrementalStoreErrorDecoding, @"$metadata could not be read: CSDL JSON is not read yet");
+        csdl = [ODataCSDL XMLDataForJSONData:csdl error:error];
 
-        return nil;
+        if (!csdl)
+            return nil;
     }
 
     var reader = [[OISSchemaReader alloc] init],

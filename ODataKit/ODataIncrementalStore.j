@@ -32,6 +32,7 @@
 @import "ODataExpression.j"
 @import "ODataApply.j"
 @import "ODataQueryBuilder.j"
+@import "ODataModelBuilder.j"
 
 ODataIncrementalStoreType = @"ODataIncrementalStore";
 
@@ -471,8 +472,59 @@ function OISSetKeyPath(row, keyPath, value)
     [CPPersistentStoreCoordinator registerStoreClass:self forStoreType:[self storeType]];
 }
 
-// LATER: ODataModelBuilder (+schemaForServiceAtURL:, +modelForServiceAtURL:,
-// +metadataForSchema:, +metadataForServiceAtURL:): a model is not made from a schema yet.
+/* Port only: these three answer through a handler, handler(result, error),
+   where ODataKit's wait for the service and return (+schemaForServiceAtURL:
+   options:error: and the others). */
++ (void)schemaForServiceAtURL:(CPURL)url options:(CPDictionary)options completionHandler:(Function)handler
+{
+    var configuration = [[ODataConfiguration alloc] initWithURL:url options:options],
+        client = [[ODataClient alloc] initWithConfiguration:configuration],
+        transport = [options objectForKey:ODataIncrementalStoreTransportOption];
+
+    if ([transport respondsToSelector:@selector(startExchange:)])
+        [client setTransport:transport];
+
+    [client metadataWithCompletionHandler:function(metadata, metadataError)
+    {
+        var error = metadataError,
+            schema = metadata != nil ? [ODataSchema schemaWithData:metadata error:@ref(error)] : nil;
+
+        handler(schema, schema ? nil : error);
+    }];
+}
+
++ (void)modelForServiceAtURL:(CPURL)url options:(CPDictionary)options completionHandler:(Function)handler
+{
+    [self schemaForServiceAtURL:url options:options completionHandler:function(schema, error)
+    {
+        handler(schema ? [ODataModelBuilder modelWithSchema:schema] : nil, error);
+    }];
+}
+
++ (CPDictionary)metadataForSchema:(ODataSchema)schema
+{
+    var model = [ODataModelBuilder modelWithSchema:schema],
+        metadata = @{};
+
+    // NSStoreModelVersionHashesVersion is in every store's metadata Core
+    // Data writes, though not in its headers; without it, Apple's
+    // -isConfiguration:compatibleWithStoreMetadata: takes any model for a
+    // match. FreeCoreData compares the hashes either way.
+    [metadata setObject:[self storeType] forKey:CPStoreTypeKey];
+    [metadata setObject:[model entityVersionHashesByName] forKey:CPStoreModelVersionHashesKey];
+    [metadata setObject:[[model versionIdentifiers] allObjects] forKey:CPStoreModelVersionIdentifiersKey];
+    [metadata setObject:3 forKey:@"NSStoreModelVersionHashesVersion"];
+
+    return metadata;
+}
+
++ (void)metadataForServiceAtURL:(CPURL)url options:(CPDictionary)options completionHandler:(Function)handler
+{
+    [self schemaForServiceAtURL:url options:options completionHandler:function(schema, error)
+    {
+        handler(schema ? [self metadataForSchema:schema] : nil, error);
+    }];
+}
 
 /* Port only.  ODataKit reads $metadata in -loadMetadata:, and fails to
    open without it; here the coordinator asks the class first, for a store
@@ -592,7 +644,9 @@ function OISSetKeyPath(row, keyPath, value)
        with 400 and 500), so requests are written in the version it speaks. */
     [configuration setVersion:[configuration versionForService:[_schema version]]];
     [configuration setJSONBatch:[configuration JSONBatchAllowed] && [[configuration version] isEqualToString:@"4.01"]];
-    // LATER: Repeatability.Supported (the re-send is not translated).
+    var repeatable = [_schema containerName] ? [_schema annotation:@"Repeatability.Supported" forTarget:[_schema containerName]] : nil;
+
+    [configuration setRepeatable:repeatable === YES];
     [_builder setVersion:[configuration version]];
 
     var model = [[self persistentStoreCoordinator] managedObjectModel];
@@ -613,10 +667,31 @@ function OISSetKeyPath(row, keyPath, value)
         return NO;
     }
 
-    // LATER: ODataModelBuilder - a generated model's version is not checked against the schema's.
-
     var uuid = [CPIncrementalStore identifierForNewStoreAtURL:url],
         storeMetadata = @{};
+
+    // A model generated from a schema is a version of the service's model,
+    // and is checked as Core Data checks a model against any store: by the
+    // version hashes of the model the service's schema describes now.
+    var modelVersion = [ODataModelBuilder versionIdentifierOfModel:model];
+
+    if (modelVersion && _schema)
+    {
+        [storeMetadata addEntriesFromDictionary:[[self class] metadataForSchema:_schema]];
+
+        if (![model isConfiguration:[self configurationName] compatibleWithStoreMetadata:storeMetadata])
+        {
+            var serviceVersion = [ODataModelBuilder versionIdentifierForSchema:_schema],
+                message = [CPString stringWithFormat:@"The service's schema has changed since the model was generated: the model is %@, the service %@. " +
+                                                     @"Generate a new model version from its $metadata.", modelVersion, serviceVersion];
+
+            if (error)
+                @deref(error) = [CPError errorWithDomain:CPCocoaErrorDomain code:CPPersistentStoreIncompatibleVersionHashError
+                                                userInfo:@{ CPLocalizedDescriptionKey: message, CPURLErrorKey: url }];
+
+            return NO;
+        }
+    }
 
     [storeMetadata setObject:uuid forKey:CPStoreUUIDKey];
     [storeMetadata setObject:[[self class] storeType] forKey:CPStoreTypeKey];
@@ -668,13 +743,15 @@ function OISSetKeyPath(row, keyPath, value)
 /* A request, and its response: handler(response, error). */
 - (void)_send:(CPURLRequest)request then:(Function)handler
 {
-    [_client sendRequest:request target:[OISCallback callbackWithFunction:function(exchange)
+    // With the client's retries: without $expand's casts, of a repeatable
+    // request, with refreshed credentials.
+    [_client sendRequest:request completionHandler:function(response, error)
     {
-        if ([exchange error] != nil || [exchange response] == nil)
-            return handler(nil, [exchange error] || OISError(ODataIncrementalStoreErrorDecoding, @"The service did not answer"));
+        if (response == nil)
+            return handler(nil, error || OISError(ODataIncrementalStoreErrorDecoding, @"The service did not answer"));
 
-        handler([exchange response], nil);
-    }] action:@selector(exchangeDidFinish:)];
+        handler(response, nil);
+    }];
 }
 
 - (void)prepareRequest:(CPPersistentStoreRequest)request withContext:(CPManagedObjectContext)context completionHandler:(Function)handler

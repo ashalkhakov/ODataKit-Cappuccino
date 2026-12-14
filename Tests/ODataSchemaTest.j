@@ -193,6 +193,93 @@ var OIS401CSDL =
     @"<Annotation Term=\"Core.Description\"><LabeledElement Name=\"Label\"><String>The shop</String></LabeledElement></Annotation>" +
     @"</EntityContainer></Schema></edmx:DataServices></edmx:Edmx>";
 
+// What a schema knows, to compare two readings of one document.
+var OISSchemaFacts = function(schema)
+{
+    var facts = [CPMutableDictionary dictionary],
+        names = [[schema entityTypes] allKeys];
+
+    [facts setObject:[schema version] || @"" forKey:@"version"];
+    [facts setObject:[schema entitySets] || @{} forKey:@"sets"];
+    [facts setObject:[schema containerName] || @"" forKey:@"container"];
+
+    for (var i = 0; i < [names count]; i++)
+    {
+        var type = [[schema entityTypes] objectForKey:names[i]],
+            t = [CPMutableDictionary dictionary],
+            properties = [[type declaredProperties] allKeys],
+            navigations = [[type declaredNavigationProperties] allKeys];
+
+        [t setObject:[schema keyOfEntityType:type] forKey:@"key"];
+        [t setObject:[type baseType] || @"" forKey:@"base"];
+        [t setObject:!![type isAbstract] forKey:@"abstract"];
+        [t setObject:!![type hasStream] forKey:@"stream"];
+
+        for (var j = 0; j < [properties count]; j++)
+        {
+            var property = [[type declaredProperties] objectForKey:properties[j]];
+
+            [t setObject:[CPString stringWithFormat:@"%@ %d %@", [property type], [property nullable] ? 1 : 0, [property maxLength]] forKey:properties[j]];
+        }
+
+        for (var j = 0; j < [navigations count]; j++)
+        {
+            var navigation = [[type declaredNavigationProperties] objectForKey:navigations[j]];
+
+            [t setObject:[CPString stringWithFormat:@"%@ %d %@ %d", [navigation type], [navigation isCollection] ? 1 : 0, [navigation partner], [navigation containsTarget] ? 1 : 0]
+                  forKey:navigations[j]];
+        }
+
+        [facts setObject:t forKey:names[i]];
+    }
+
+    names = [[schema enumTypes] allKeys];
+
+    for (var i = 0; i < [names count]; i++)
+        [facts setObject:[[[schema enumTypes] objectForKey:names[i]] values] forKey:names[i]];
+
+    names = [[schema complexTypes] allKeys];
+
+    for (var i = 0; i < [names count]; i++)
+    {
+        var t = [CPMutableDictionary dictionary],
+            declared = [[[schema complexTypes] objectForKey:names[i]] declaredProperties],
+            properties = [declared allKeys];
+
+        for (var j = 0; j < [properties count]; j++)
+            [t setObject:[[declared objectForKey:properties[j]] type] forKey:properties[j]];
+
+        [facts setObject:t forKey:names[i]];
+    }
+
+    names = [[schema operations] allKeys];
+
+    for (var i = 0; i < [names count]; i++)
+    {
+        var overloads = [],
+            operations = [[schema operations] objectForKey:names[i]];
+
+        for (var j = 0; j < [operations count]; j++)
+        {
+            var operation = operations[j];
+
+            overloads.push([CPString stringWithFormat:@"%d %d %@ %@", [operation isAction] ? 1 : 0, [operation isBound] ? 1 : 0, [operation returnType],
+                            [[[operation parameters] valueForKey:@"name"] componentsJoinedByString:@","]]);
+        }
+
+        [facts setObject:[overloads sortedArrayUsingSelector:@selector(compare:)] forKey:names[i]];
+    }
+
+    [facts setObject:[[[schema operationImports] allKeys] sortedArrayUsingSelector:@selector(compare:)] forKey:@"imports"];
+    // CAPPUCCINO: a CPDecimalNumber and a plain number of the same value are
+    // not -isEqual: (a Decimal="0" is the one read from XML, and the other
+    // read from JSON's 0), so the annotations are compared as they describe
+    // themselves.
+    [facts setObject:[([schema annotations] || @{}) description] forKey:@"annotations"];
+
+    return facts;
+};
+
 @implementation ODataSchemaTest : OJTestCase
 {
     ODataSnapshotTransport _transport;
@@ -671,8 +758,7 @@ var OIS401CSDL =
     [self assertNull:[[schema property:@"Price" ofEntityType:product] maxLength]];
 }
 
-// LATER: ODataModelBuilder (+modelWithSchema:) is not translated.
-- (void)later_testModelsCarryTheVocabularies
+- (void)testModelsCarryTheVocabularies
 {
     // Core in userInfo, Validation as Core Data's own validation: an object
     // that breaks it fails at -save:, before the service is asked.
@@ -755,9 +841,12 @@ var OIS401CSDL =
 
     // And a model can be made of it: what Core Data has no type for is left
     // out or kept whole, never a failure.
-    // LATER: ODataModelBuilder -
-    //   model = [ODataModelBuilder modelWithSchema:schema], entity = its Store:
-    //   not nil, with an attribute `size`; and its Shelf is not nil.
+    var model = [ODataModelBuilder modelWithSchema:schema],
+        entity = [[model entitiesByName] objectForKey:@"Store"];
+
+    [self assertNotNull:entity];
+    [self assertNotNull:[[entity attributesByName] objectForKey:@"size"]];
+    [self assertNotNull:[[model entitiesByName] objectForKey:@"Shelf"]];
 }
 
 - (void)testTheServiceSaysWhichVersionsItSpeaks
@@ -788,27 +877,53 @@ var OIS401CSDL =
           equals:[configuration versionForService:[read(csdl(@"4.0", @"<Annotation Term=\"Org.OData.Core.V1.ODataVersions\" String=\"4.0 4.01\"/>")) version]]];
 }
 
-// What a schema knows, to compare two readings of one document.
-// LATER: ODataCSDL - OISSchemaFacts(schema), which only -testCSDLInJSON
-// uses: version, sets, container, each entity type's key, base, abstract,
-// stream, properties ("type nullable maxLength") and navigation properties
-// ("type isCollection partner containsTarget"), each enumeration's values,
-// each complex type's property types, each operation's overloads
-// ("isAction isBound returnType parameter,names", sorted), the imports'
-// names sorted, and the annotations.
-
 // CSDL JSON (4.01): the same schema as the XML it is turned from, and back.
-// LATER: ODataCSDL (+JSONDataForXMLData:error:, +XMLDataForJSONData:error:)
-// is not translated, so +schemaWithData:error: refuses CSDL JSON. What can
-// be said without it is here: that it is refused, with an error.
-- (void)later_testCSDLInJSON
+- (void)testCSDLInJSON
 {
-    // LATER: ODataCSDL - for OIS401CSDL, OISAnnotatedCSDL and the Zoo's
-    // $metadata: the schema read from [ODataCSDL JSONDataForXMLData:] has
-    // the facts of the one read from the XML; the JSON of OIS401CSDL is as
-    // the specification writes it ($Version, $EntityContainer, $Kind, $Key,
-    // $Collection, $Nullable, $Type, $Scale, @S.Rating, $OnDelete,
-    // overloads, $IncludeInServiceDocument, @Core.ODataVersions).
+    var zoo = JSON.parse(require("fs").readFileSync(OISSnapshotDirectory() + @"/Zoo/metadata.json", "utf8")),
+        zooXML = zoo["response"]["bodyXML"],
+        documents = [OIS401CSDL, OISAnnotatedCSDL, zooXML];
+
+    for (var i = 0; i < documents.length; i++)
+    {
+        var data = documents[i],
+            error = nil,
+            json = [ODataCSDL JSONDataForXMLData:data error:@ref(error)];
+
+        [self assertNotNull:json message:[error description]];
+
+        var direct = [ODataSchema schemaWithData:data error:@ref(error)],
+            throughJSON = [ODataSchema schemaWithData:json error:@ref(error)];
+
+        [self assertNotNull:throughJSON message:error + @"\n" + json];
+
+        var a = OISSchemaFacts(direct),
+            b = OISSchemaFacts(throughJSON),
+            keys = [a allKeys];
+
+        for (var k = 0; k < [keys count]; k++)
+            [self assert:[a objectForKey:keys[k]] equals:[b objectForKey:keys[k]] message:keys[k]];
+
+        [self assert:[CPSet setWithArray:[a allKeys]] equals:[CPSet setWithArray:[b allKeys]]];
+    }
+
+    var json = JSON.parse([ODataCSDL JSONDataForXMLData:OIS401CSDL error:nil]);
+
+    [self assert:@"4.01" equals:json["$Version"]];
+    [self assert:@"Shop.Container" equals:json["$EntityContainer"]];
+
+    var store = json["Shop"]["Store"];
+
+    [self assert:@"EntityType" equals:store["$Kind"]];
+    [self assert:@"[{\"Zip\":\"Address/Zip\"}]" equals:JSON.stringify(store["$Key"])];
+    [self assert:@"{\"$Collection\":true,\"$Nullable\":true}" equals:JSON.stringify(store["Tags"]) message:@"Edm.String is the default type"];
+    [self assert:@"{\"$Type\":\"S.Address\"}" equals:JSON.stringify(store["Address"]) message:@"not nullable: the default"];
+    [self assert:@"floating" equals:store["Ratio"]["$Scale"]];
+    [self assert:5 equals:store["@S.Rating"]];
+    [self assert:@"Cascade" equals:store["Shelves"]["$OnDelete"]];
+    [self assert:2 equals:json["Shop"]["Restock"].length message:@"overloads"];
+    [self assert:false equals:json["Shop"]["Container"]["Hidden"]["$IncludeInServiceDocument"]];
+    [self assert:@"4.0 4.01" equals:json["Shop"]["Container"]["@Core.ODataVersions"]];
 
     // As the specification writes it (CSDL JSON section 3).
     var spec = @"{\"$Version\":\"4.01\",\"$EntityContainer\":\"ODataDemo.DemoService\"," +
@@ -845,14 +960,22 @@ var OIS401CSDL =
     [self assertNull:[ODataSchema schemaWithData:@"{\"nothing\":1}" error:@ref(error)]];
 }
 
-// PORT: this port's own, until ODataCSDL is translated: CSDL JSON is no
-// schema, and says why.
-- (void)testCSDLInJSONIsRefusedForNow
+// PORT only: what is no JSON, and a number of more digits than a double keeps.
+- (void)testCSDLInJSONThatIsNone
 {
     var error = nil;
 
-    [self assertNull:[ODataSchema schemaWithData:@"  {\"$Version\":\"4.01\"}" error:@ref(error)]];
+    [self assertNull:[ODataSchema schemaWithData:@"  {\"$Version\":" error:@ref(error)]];
     [self assert:ODataIncrementalStoreErrorDecoding equals:[error code]];
+
+    var xml = @"<edmx:Edmx xmlns:edmx=\"http://docs.oasis-open.org/odata/ns/edmx\" Version=\"4.0\"><edmx:DataServices>" +
+              @"<Schema xmlns=\"http://docs.oasis-open.org/odata/ns/edm\" Namespace=\"N\">" +
+              @"<EntityType Name=\"T\"><Annotation Term=\"N.Big\" Int=\"12345678901234567890\"/><Annotation Term=\"N.Small\" Decimal=\"1.50\"/></EntityType>" +
+              @"</Schema></edmx:DataServices></edmx:Edmx>",
+        json = [ODataCSDL JSONDataForXMLData:xml error:nil];
+
+    [self assertTrue:json.indexOf(@"\"@N.Big\":12345678901234567890,") != -1 message:json];
+    [self assertTrue:json.indexOf(@"\"@N.Small\":1.5}") != -1 message:json];
 }
 
 - (void)testIdentifiersAreSpelledAsTheSchemaSpellsThem

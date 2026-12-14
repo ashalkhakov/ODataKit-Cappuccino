@@ -87,14 +87,16 @@ Scripts/live-check.sh     # posts, fetches, changes and deletes a category and t
 
 See [docs/DESIGN.md](docs/DESIGN.md). In short: the store (fetch, faults,
 relationships, save, conflicts), the client and transport, the schema
-reader, values, the property mapper, the predicate translator and the query
-builder; a save is one `$batch` change set. The store heeds the service's
-Capabilities, groups and aggregates (`$apply`, or here where the service
-has none), computes (`$compute`), keeps an open type's dynamic properties,
-transfers streams and media entities (`ODataStreamTransfer`), and reads
-what changed at the service (delta links). Not yet: the service side,
-model generation from a schema, batch updates and deletes, persistent
-history, tracing.
+reader (CSDL in XML and in JSON), values, the property mapper, the
+predicate translator and its other half, the predicate builder (a `$filter`
+read back into a predicate), regular expressions, the query builder, and a
+model made from a schema; a save is one `$batch` change set. The store
+heeds the service's Capabilities, groups and aggregates (`$apply`, or here
+where the service has none), computes (`$compute`), keeps an open type's
+dynamic properties, transfers streams and media entities
+(`ODataStreamTransfer`), and reads what changed at the service (delta
+links). Not yet: serving requests, operation calls, batch updates and
+deletes, persistent history, tracing.
 
 ## Licence
 

@@ -13,20 +13,12 @@
 @import "ODataError.j"
 @import "ODataExpression.j"
 @import "ODataApply.j"
+@import "ODataRegex.j"
 @import "ODataPropertyMapper.j"
 @import "ODataHierarchyPredicate.j"
 @import "ODataQuery.j"
+@import "ODataFunctionExpression.j"
 
-// LATER: ODataRegex
-@class ODataRegex
-@global ODataRegexLike
-@global ODataRegexMatches
-@global ODataRegexECMAScript
-// LATER: ODataFunctionExpression (ODataFunctionExpression.j, which has
-// ODataTheseExpression too). Each is asked for by name before it is named,
-// so this file loads without them.
-@class ODataFunctionExpression
-@class ODataTheseExpression
 @class ODataSchema
 
 // The key properties of a saved object, by wire name (the keys of its
@@ -780,9 +772,6 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
         why = @"needs a constant pattern";
     else if (ci && !like)
         why = @"cannot be case-insensitive: a regular expression cannot be lowercased safely";
-    // LATER: ODataRegex
-    else if (!CPClassFromString(@"ODataRegex"))
-        why = @"needs ODataRegex, which ODataKit for Cappuccino has not yet";
 
     var regex = nil;
 
@@ -959,11 +948,10 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
 
 - (ODataExpression)translateFunction:(CPExpression)expression error:(@ref)error
 {
-    // LATER: ODataFunctionExpression
-    if (CPClassFromString(@"ODataTheseExpression") && [expression isKindOfClass:[ODataTheseExpression class]])
+    if ([expression isKindOfClass:[ODataTheseExpression class]])
         return [self translateThese:expression error:error];
 
-    if (CPClassFromString(@"ODataFunctionExpression") && [expression isKindOfClass:[ODataFunctionExpression class]])
+    if ([expression isKindOfClass:[ODataFunctionExpression class]])
         return [self translateODataFunction:expression type:nil attribute:nil error:error];
 
     var name = [expression function],
@@ -2150,8 +2138,7 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
 {
     var type = nil;
 
-    // LATER: ODataFunctionExpression
-    if (CPClassFromString(@"ODataFunctionExpression") && [expression isKindOfClass:[ODataFunctionExpression class]])
+    if ([expression isKindOfClass:[ODataFunctionExpression class]])
     {
         [self translateODataFunction:expression type:@ref(type) attribute:nil error:nil];
 
@@ -2175,8 +2162,7 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
 // The attribute at the end of a key path, through to-one relationships.
 - (CPAttributeDescription)attributeAtExpression:(CPExpression)expression
 {
-    // LATER: ODataFunctionExpression
-    if (CPClassFromString(@"ODataFunctionExpression") && [expression isKindOfClass:[ODataFunctionExpression class]])
+    if ([expression isKindOfClass:[ODataFunctionExpression class]])
     {
         var attribute = nil;
 
@@ -2185,7 +2171,7 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
         return attribute;
     }
 
-    if (CPClassFromString(@"ODataTheseExpression") && [expression isKindOfClass:[ODataTheseExpression class]])
+    if ([expression isKindOfClass:[ODataTheseExpression class]])
     {
         // What a sum, min or max of an attribute compares as; an average or a
         // count is a number of its own.

@@ -30,10 +30,9 @@
 // test checks that the client refuses it cleanly, and fails when it no
 // longer does, so the list stays true.
 //
-// LATER: ODataPredicateBuilder, the service's side, which every test here
-// reads a $filter with; and ODataService (ODataEntitySetHandler,
-// ODataRequest, ODataReply), which the grouping and expansion tests ask.
-// Until they are translated each test is kept as later_test...
+// LATER: ODataService (ODataEntitySetHandler, ODataRequest, ODataReply),
+// which the grouping and expansion tests ask: serving requests is not
+// translated (docs/DESIGN.md), and the two are kept as later_test...
 
 @import <Foundation/Foundation.j>
 @import <OJUnit/OJTestCase.j>
@@ -45,10 +44,9 @@
 @import "../ODataKit/ODataTransport.j"
 @import "../ODataKit/ODataPropertyMapper.j"
 @import "../ODataKit/ODataPredicateTranslator.j"
+@import "../ODataKit/ODataPredicateBuilder.j"
 @import "OISCatalogModel.j"
 
-// LATER: ODataPredicateBuilder
-@class ODataPredicateBuilder
 // LATER: ODataService
 @class ODataService
 @class OISPairGroupingHandler
@@ -562,11 +560,15 @@ var OISWithoutETags = function(/* id */ json)
 
 #pragma mark Cases
 
-// LATER: ODataPredicateBuilder
-- (void)later_testWhatTheClientWrites
+- (void)testWhatTheClientWrites
 {
+    // CAPPUCCINO: a CPDecimalNumber and a plain number of the same value are
+    // not -isEqual:, so "unitPrice == 18" as CPPredicate reads it selects
+    // nothing in the store it is compared with: the 18 is a decimal here.
+    var eighteen = [CPDecimalNumber decimalNumberWithString:@"18"];
+
     [self assertClientPredicates:[
-        @"unitPrice == 18", @"unitPrice != 18", @"unitPrice > 20", @"unitPrice >= 21.35", @"unitPrice < 10", @"unitPrice <= 10",
+        [CPPredicate predicateWithFormat:@"unitPrice == %@", eighteen], [CPPredicate predicateWithFormat:@"unitPrice != %@", eighteen], @"unitPrice > 20", @"unitPrice >= 21.35", @"unitPrice < 10", @"unitPrice <= 10",
         @"discontinued == YES", @"discontinued == NO", @"name == nil", @"unitPrice == nil", @"unitPrice != nil", @"quantityPerUnit == nil",
         @"name == 'Chai'", @"name ==[c] 'chai'", @"name !=[c] 'chai'",
         @"name BEGINSWITH 'Chef'", @"name BEGINSWITH[c] 'chai'", @"name ENDSWITH 'Mix'", @"name CONTAINS 'Anton'", @"name CONTAINS[c] 'CHAI'",
@@ -581,8 +583,7 @@ var OISWithoutETags = function(/* id */ json)
     ] entity:@"Product" contexts:[self catalogs]];
 }
 
-// LATER: ODataPredicateBuilder
-- (void)later_testWhatTheServiceReads
+- (void)testWhatTheServiceReads
 {
     [self assertServiceFilters:[
         @"UnitPrice eq 18", @"UnitPrice gt 20 and Discontinued eq false", @"not (UnitPrice gt 20)", @"UnitPrice eq null",
@@ -608,8 +609,7 @@ var OISWithoutETags = function(/* id */ json)
 // A navigation's aggregate (Data Aggregation section 3.6.1): a key path's
 // collection operator, products.@sum.unitPrice, in each store, which the
 // client writes back as aggregate().
-// LATER: ODataPredicateBuilder
-- (void)later_testAggregatesOfNavigations
+- (void)testAggregatesOfNavigations
 {
     [self assertServiceFilters:[
         @"Products/aggregate($count) gt 2",
@@ -624,11 +624,13 @@ var OISWithoutETags = function(/* id */ json)
 // substring, trim, indexof and concat compared with a literal: each read
 // as a pattern the property matches (which the client writes back as
 // matchesPattern, 4.01 only), or, for concat, as equality.
-// LATER: ODataPredicateBuilder
-- (void)later_testStringFunctions
+- (void)testStringFunctions
 {
+    // PORT: trim's pattern is of Unicode's white space in ODataKit (ICU's
+    // \\s), which no ECMAScript pattern says, so its client writes it in no
+    // version. A RegExp's \\s is ECMAScript's own, so here 4.01 writes it.
     var pattern = @"4.0: read as a pattern, and 4.0 has no matchesPattern",
-        whitespace = @"read as a pattern of \\s, which is Unicode's whitespace in ICU and ECMAScript's own in OData";
+        whitespace = pattern;
 
     [self assertServiceFilters:[
         @"concat(ProductName,' tea') eq 'Chai tea'", @"concat('The ',ProductName) eq 'The Ikura'",
@@ -653,8 +655,7 @@ var OISWithoutETags = function(/* id */ json)
 // MATCHES, which is ICU's: where the two read a pattern differently, the
 // service reads it as ECMAScript does. Each pair is a pattern and the
 // strings it is found in, among these.
-// LATER: ODataPredicateBuilder
-- (void)later_testMatchesPatternIsECMAScripts
+- (void)testMatchesPatternIsECMAScripts
 {
     var strings = [@"ab", @"a\nb", @"a\r\nb", @"b\na", @"x٣", @"x3", @"\r\nz", @"tab\tx"],
         found = @{
@@ -850,8 +851,7 @@ var OISWithoutETags = function(/* id */ json)
     }
 }
 
-// LATER: ODataPredicateBuilder
-- (void)later_testNotIsThreeValued
+- (void)testNotIsThreeValued
 {
     // Products: QuantityPerUnit null for 3, 5, 7, 8; Discontinued null for 7,
     // true for 5 and 8; UnitPrice null for 8. "jars" in 4 and 6's.
@@ -929,8 +929,7 @@ var OISWithoutETags = function(/* id */ json)
     ] entity:@"Category" contexts:catalogs];
 }
 
-// LATER: ODataPredicateBuilder
-- (void)later_testTypesAndDates
+- (void)testTypesAndDates
 {
     [self assertServiceFilters:[
         @"Name eq 'Ann'",
@@ -985,6 +984,188 @@ var OISWithoutETags = function(/* id */ json)
         [CPPredicate predicateWithFormat:@"entity == %@ AND budget > 1000", manager],
         [CPPredicate predicateWithFormat:@"SUBQUERY(reports, $r, $r.entity == %@).@count > 0", manager]
     ] entity:@"Employee" contexts:[self staffs]];
+}
+
+// PORT: ODataKit compares each store with the in-memory one, and its
+// service's tests ask for rows. Here there is one store and no service,
+// so a predicate that selects the wrong rows would select them on both
+// sides of every comparison above: these say which rows a $filter the
+// builder reads selects (the catalog's and the staff's, as -catalogIn:
+// and -staffIn: make them).
+- (void)testWhatTheServiceReadsSelects
+{
+    var catalogs = [self catalogs],
+        products = @{
+            @"UnitPrice eq 18": [1],
+            @"UnitPrice gt 20 and Discontinued eq false": [4, 6],
+            @"UnitPrice eq null": [8],
+            @"tolower(ProductName) eq 'chai'": [1],
+            @"contains(tolower(ProductName),'chai')": [1, 7],
+            @"tolower(ProductName) eq toupper(ProductName)": [],
+            @"ProductID in (1,3,5)": [1, 3, 5],
+            @"UnitPrice in (18,19.0,4.5)": [1, 2, 7],
+            // CAPPUCCINO: add:to: of a CPDecimalNumber (ODataPredicateBuilder.j).
+            @"UnitPrice add 1 gt 20": [4, 5, 6],
+            @"UnitPrice mul 2 lt 30": [3, 7],
+            @"ProductID mod 2 eq 0": [2, 4, 6, 8],
+            @"-ProductID lt -7": [8, 9],
+            @"ProductID lt 2.5": [1, 2],
+            @"ProductID eq 2.5": [],
+            @"Category/CategoryName eq 'Beverages'": [1, 2, 7],
+            @"Category eq null": [6, 8],
+            @"Suppliers/any(s:s/City eq 'London')": [1, 2, 3, 6],
+            @"Suppliers/all(s:s/Country eq 'UK')": [1, 2, 3, 7, 8],
+            @"Suppliers/any()": [1, 2, 3, 4, 5, 6, 9],
+            @"Suppliers/$count gt 1": [6],
+            @"Suppliers/$count($filter=City eq 'Tokyo') eq 1": [6, 9],
+            @"Discontinued": [5, 8],
+            @"floor(UnitPrice) eq 21": [5],
+            @"round(UnitPrice) gt 19": [4, 5, 6],
+            @"round(UnitPrice) eq 5": [7],
+            @"ceiling(UnitPrice) le 19": [1, 2, 3, 7, 9],
+            @"floor(ProductID) eq 2": [2],
+            @"matchesPattern(ProductName,'^Ch')": [1, 2, 4, 5],
+            @"not matchesPattern(QuantityPerUnit,'jars')": [1, 2, 9],
+            @"length(ProductName) gt 10": [3, 4, 5],
+            @"length(QuantityPerUnit) le 16": [4, 6, 9],
+            @"length(ProductName) ne 4": [2, 3, 4, 5, 6, 7, 8, 9],
+            @"concat(ProductName,' tea') eq 'Chai tea'": [1],
+            @"concat('The ',ProductName) eq 'The Ikura'": [6],
+            @"substring(ProductName,1) eq 'hai'": [1],
+            @"substring(ProductName,0,4) eq 'Chef'": [4, 5],
+            @"substring(ProductName,1,2) ne 'ha'": [3, 4, 5, 6, 8, 9],
+            @"substring(ProductName,20) eq ''": [1, 2, 3, 6, 7, 8, 9],
+            @"trim(ProductName) eq 'Pavlova'": [9],
+            @"trim(QuantityPerUnit) ne '48 - 6 oz jars'": [1, 2, 3, 5, 6, 7, 8, 9],
+            @"indexof(ProductName,'a') eq 2": [1, 2, 7, 9],
+            @"indexof(ProductName,'Anton') ge 5": [4, 5],
+            @"indexof(ProductName,'z') eq -1": [1, 2, 3, 4, 5, 6, 7, 8, 9],
+            @"indexof(QuantityPerUnit,'oz') lt 10": [1, 2, 4, 6, 9]
+        },
+        filters = [products allKeys];
+
+    for (var i = 0; i < [filters count]; i++)
+        [self assertFilter:filters[i] entity:@"Product" selects:[products objectForKey:filters[i]] contexts:catalogs];
+
+    // Beverages' prices 18, 19 and 4.5; Condiments' 10, 22, 21.35 and
+    // 17.45; Produce has no products.
+    var categories = @{
+            @"Products/aggregate($count) gt 2": [1, 2],
+            @"Products/aggregate(UnitPrice with sum) gt 41": [1, 2],
+            @"Products/aggregate(UnitPrice with sum) gt 42": [2],
+            @"Products/aggregate(UnitPrice with average) lt 15": [1],
+            @"Products/aggregate(UnitPrice with max) ge 22": [2],
+            @"Products/aggregate(UnitPrice with min) le 5": [1],
+            @"Products/aggregate(UnitPrice with max) gt Products/aggregate(UnitPrice with min)": [1, 2]
+        };
+
+    filters = [categories allKeys];
+
+    for (var i = 0; i < [filters count]; i++)
+        [self assertFilter:filters[i] entity:@"Category" selects:[categories objectForKey:filters[i]] contexts:catalogs];
+
+    // Ann (1) and Bob (2) are Managers, Bob Ann's report, Cy (3) and Di (4)
+    // Bob's; hired 2019-06-01, 2024-12-31, 2025-01-01, and Di never.
+    var employees = @{
+            @"Manager/Name eq 'Ann'": [2],
+            @"Reports/any(r:r/Name eq 'Cy')": [2],
+            @"isof(Default.Manager)": [1, 2],
+            @"not isof(Default.Manager)": [3, 4],
+            @"isof(Manager,Default.Manager)": [2, 3, 4],
+            @"Default.Manager/Budget gt 1000": [1],
+            @"Default.Manager/Budget eq null": [3, 4],
+            @"Manager/Default.Manager/Budget lt 1000": [3, 4],
+            @"Reports/any(r:isof(r,Default.Manager))": [1],
+            @"Reports/Default.Manager/any(m:m/Budget lt 1000)": [1],
+            @"Reports/Default.Manager/$count eq 1": [1],
+            @"year(Hired) eq 2025": [3],
+            @"year(Hired) ne 2025": [1, 2, 4],
+            @"date(Hired) eq 2024-12-31": [2],
+            @"year(Hired) in (2019,2025)": [1, 3],
+            @"year(Hired) lt 2024": [1],
+            @"month(Hired) eq 12": [2],
+            @"month(Hired) ne 6": [2, 3, 4],
+            @"month(Hired) ge 6": [1, 2],
+            @"day(Hired) eq 1": [1, 3],
+            @"day(Hired) eq 31": [2],
+            @"Hired lt now()": [1, 2, 3]
+        },
+        staffs = [self staffs];
+
+    filters = [employees allKeys];
+
+    for (var i = 0; i < [filters count]; i++)
+        [self assertFilter:filters[i] entity:@"Employee" selects:[employees objectForKey:filters[i]] contexts:staffs];
+
+    // What has no predicate is refused with the status a service answers.
+    var employee = [[OISStaffModel() entitiesByName] objectForKey:@"Employee"],
+        refused = @{
+            @"Nothing eq 1": 400,
+            @"Reports eq 1": 400,
+            @"hour(Hired) eq 9": 501,     // more hours in six years than a store takes ranges
+            @"time(Hired) eq 09:00:00": 501,
+            @"Default.Nobody/Budget gt 1": 400
+        };
+
+    filters = [refused allKeys];
+
+    for (var i = 0; i < [filters count]; i++)
+    {
+        var error = nil,
+            read = [self read:filters[i] entity:employee context:staffs[0] error:@ref(error)];
+
+        [self assertNull:read message:filters[i]];
+        [self assert:ODataServiceErrorDomain equals:[error domain] message:filters[i]];
+        [self assert:[refused objectForKey:filters[i]] equals:[error code] message:filters[i] + @": " + [error localizedDescription]];
+    }
+}
+
+// $orderby as sort descriptors, and a path of wire names as a key path.
+// PORT: ODataKit's service tests ask these of a service; here of the
+// builder itself.
+- (void)testOrderingsAndKeyPaths
+{
+    var model = OISCatalogModel(),
+        product = [[model entitiesByName] objectForKey:@"Product"],
+        builder = [self builderForModel:model],
+        error = nil,
+        price = [ODataExpression expressionWithString:@"UnitPrice" error:@ref(error)],
+        category = [ODataExpression expressionWithString:@"Category/CategoryName" error:@ref(error)],
+        twice = [ODataExpression expressionWithString:@"ProductID mul -1" error:@ref(error)],
+        descriptors = [builder sortDescriptorsForOrderBy:[[ODataOrderItem itemWithExpression:category descending:NO],
+                                                          [ODataOrderItem itemWithExpression:price descending:YES]]
+                                                  entity:product error:@ref(error)];
+
+    [self assert:2 equals:[descriptors count] message:[error description]];
+    [self assert:@"category.name" equals:[descriptors[0] key]];
+    [self assertTrue:[descriptors[0] ascending]];
+    [self assert:@"unitPrice" equals:[descriptors[1] key]];
+    [self assertFalse:[descriptors[1] ascending]];
+
+    // A value that is no key path is no ordering a store does...
+    [self assertNull:[builder sortDescriptorsForOrderBy:[[ODataOrderItem itemWithExpression:twice descending:NO]] entity:product error:@ref(error)]];
+    [self assert:501 equals:[error code]];
+
+    // ...and is sorted in memory, by each object's value.
+    var inMemory = NO;
+
+    descriptors = [builder sortDescriptorsForOrderBy:[[ODataOrderItem itemWithExpression:twice descending:NO]] entity:product
+                                            computed:nil inMemory:@ref(inMemory) error:@ref(error)];
+    [self assertTrue:inMemory];
+
+    var context = [self catalogs][0],
+        fetch = [CPFetchRequest fetchRequestWithEntityName:@"Product"],
+        // CAPPUCCINO: -sortedArrayUsingDescriptors: asks no descriptor to compare.
+        sorted = [ODataPredicateBuilder objects:[context executeFetchRequest:fetch error:@ref(error)] sortedUsingDescriptors:descriptors];
+
+    [self assert:[9, 8, 7, 6, 5, 4, 3, 2, 1] equals:[sorted valueForKey:@"id"]];
+
+    var property = nil;
+
+    [self assert:@"category.name" equals:[builder keyPathForPath:[@"Category", @"CategoryName"] entity:product property:@ref(property) error:@ref(error)]];
+    [self assert:@"name" equals:[property name]];
+    [self assertNull:[builder keyPathForPath:[@"Suppliers", @"City"] entity:product property:nil error:@ref(error)]];
+    [self assert:400 equals:[error code]];
 }
 
 @end

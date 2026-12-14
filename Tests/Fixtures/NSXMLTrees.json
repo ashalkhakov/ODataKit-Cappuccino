@@ -1,0 +1,1508 @@
+{
+  "crafted" : {
+    "source" : "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<a:Root xmlns:a=\"urn:a\" xmlns=\"urn:default\" Version=\"4.01\">\n  <Item Name=\"x &amp; y\" Note=\"&quot;quoted&quot; &lt;tag&gt;\"\/>\n  <Text>one &amp; two<\/Text>\n  <Data><![CDATA[<raw> & stuff]]><\/Data>\n  <Empty><\/Empty>\n  <a:Nested><Inner Value=\"1\"\/><Inner Value=\"2\">text<\/Inner><\/a:Nested>\n<\/a:Root>",
+    "tree" : {
+      "attributes" : {
+        "Version" : "4.01"
+      },
+      "children" : [
+        {
+          "attributes" : {
+            "Name" : "x & y",
+            "Note" : "\"quoted\" <tag>"
+          },
+          "children" : [
+
+          ],
+          "localName" : "Item",
+          "name" : "Item",
+          "namespaces" : {
+
+          },
+          "text" : ""
+        },
+        {
+          "attributes" : {
+
+          },
+          "children" : [
+
+          ],
+          "localName" : "Text",
+          "name" : "Text",
+          "namespaces" : {
+
+          },
+          "text" : "one & two"
+        },
+        {
+          "attributes" : {
+
+          },
+          "children" : [
+
+          ],
+          "localName" : "Data",
+          "name" : "Data",
+          "namespaces" : {
+
+          },
+          "text" : "<raw> & stuff"
+        },
+        {
+          "attributes" : {
+
+          },
+          "children" : [
+
+          ],
+          "localName" : "Empty",
+          "name" : "Empty",
+          "namespaces" : {
+
+          },
+          "text" : ""
+        },
+        {
+          "attributes" : {
+
+          },
+          "children" : [
+            {
+              "attributes" : {
+                "Value" : "1"
+              },
+              "children" : [
+
+              ],
+              "localName" : "Inner",
+              "name" : "Inner",
+              "namespaces" : {
+
+              },
+              "text" : ""
+            },
+            {
+              "attributes" : {
+                "Value" : "2"
+              },
+              "children" : [
+
+              ],
+              "localName" : "Inner",
+              "name" : "Inner",
+              "namespaces" : {
+
+              },
+              "text" : "text"
+            }
+          ],
+          "localName" : "Nested",
+          "name" : "a:Nested",
+          "namespaces" : {
+
+          }
+        }
+      ],
+      "localName" : "Root",
+      "name" : "a:Root",
+      "namespaces" : {
+        "" : "urn:default",
+        "a" : "urn:a"
+      }
+    }
+  },
+  "metadata.json" : {
+    "attributes" : {
+      "Version" : "4.0"
+    },
+    "children" : [
+      {
+        "attributes" : {
+
+        },
+        "children" : [
+          {
+            "attributes" : {
+              "Namespace" : "Northwind"
+            },
+            "children" : [
+              {
+                "attributes" : {
+                  "Name" : "Product"
+                },
+                "children" : [
+                  {
+                    "attributes" : {
+
+                    },
+                    "children" : [
+                      {
+                        "attributes" : {
+                          "Name" : "ProductID"
+                        },
+                        "children" : [
+
+                        ],
+                        "localName" : "PropertyRef",
+                        "name" : "PropertyRef",
+                        "namespaces" : {
+
+                        },
+                        "text" : ""
+                      }
+                    ],
+                    "localName" : "Key",
+                    "name" : "Key",
+                    "namespaces" : {
+
+                    }
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "ProductID",
+                      "Nullable" : "false",
+                      "Type" : "Edm.Int32"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Property",
+                    "name" : "Property",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "ProductName",
+                      "Type" : "Edm.String"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Property",
+                    "name" : "Property",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "UnitPrice",
+                      "Type" : "Edm.Decimal"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Property",
+                    "name" : "Property",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "Discontinued",
+                      "Type" : "Edm.Boolean"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Property",
+                    "name" : "Property",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "Category",
+                      "Type" : "Northwind.Category"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "NavigationProperty",
+                    "name" : "NavigationProperty",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  }
+                ],
+                "localName" : "EntityType",
+                "name" : "EntityType",
+                "namespaces" : {
+
+                }
+              },
+              {
+                "attributes" : {
+                  "Name" : "Category"
+                },
+                "children" : [
+                  {
+                    "attributes" : {
+
+                    },
+                    "children" : [
+                      {
+                        "attributes" : {
+                          "Name" : "CategoryID"
+                        },
+                        "children" : [
+
+                        ],
+                        "localName" : "PropertyRef",
+                        "name" : "PropertyRef",
+                        "namespaces" : {
+
+                        },
+                        "text" : ""
+                      }
+                    ],
+                    "localName" : "Key",
+                    "name" : "Key",
+                    "namespaces" : {
+
+                    }
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "CategoryID",
+                      "Nullable" : "false",
+                      "Type" : "Edm.Int32"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Property",
+                    "name" : "Property",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "CategoryName",
+                      "Type" : "Edm.String"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Property",
+                    "name" : "Property",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  }
+                ],
+                "localName" : "EntityType",
+                "name" : "EntityType",
+                "namespaces" : {
+
+                }
+              },
+              {
+                "attributes" : {
+                  "Name" : "Northwind"
+                },
+                "children" : [
+                  {
+                    "attributes" : {
+                      "EntityType" : "Northwind.Product",
+                      "Name" : "Products"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "EntitySet",
+                    "name" : "EntitySet",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "EntityType" : "Northwind.Category",
+                      "Name" : "Categories"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "EntitySet",
+                    "name" : "EntitySet",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  }
+                ],
+                "localName" : "EntityContainer",
+                "name" : "EntityContainer",
+                "namespaces" : {
+
+                }
+              }
+            ],
+            "localName" : "Schema",
+            "name" : "Schema",
+            "namespaces" : {
+              "" : "http:\/\/docs.oasis-open.org\/odata\/ns\/edm"
+            }
+          }
+        ],
+        "localName" : "DataServices",
+        "name" : "edmx:DataServices",
+        "namespaces" : {
+
+        }
+      }
+    ],
+    "localName" : "Edmx",
+    "name" : "edmx:Edmx",
+    "namespaces" : {
+      "edmx" : "http:\/\/docs.oasis-open.org\/odata\/ns\/edmx"
+    }
+  },
+  "written" : {
+    "attributes" : {
+      "Version" : "4.01"
+    },
+    "children" : [
+      {
+        "attributes" : {
+          "Namespace" : "A & \"B\" <C>"
+        },
+        "children" : [
+          {
+            "attributes" : {
+
+            },
+            "children" : [
+
+            ],
+            "localName" : "String",
+            "name" : "String",
+            "namespaces" : {
+
+            },
+            "text" : "x < y & z"
+          },
+          {
+            "attributes" : {
+
+            },
+            "children" : [
+
+            ],
+            "localName" : "Empty",
+            "name" : "Empty",
+            "namespaces" : {
+
+            },
+            "text" : ""
+          }
+        ],
+        "localName" : "Schema",
+        "name" : "Schema",
+        "namespaces" : {
+          "" : "urn:edm"
+        }
+      }
+    ],
+    "localName" : "Edmx",
+    "name" : "edmx:Edmx",
+    "namespaces" : {
+      "edmx" : "urn:edmx"
+    }
+  },
+  "Zoo\/metadata.json" : {
+    "attributes" : {
+      "Version" : "4.0"
+    },
+    "children" : [
+      {
+        "attributes" : {
+
+        },
+        "children" : [
+          {
+            "attributes" : {
+              "Alias" : "Self",
+              "Namespace" : "Zoo"
+            },
+            "children" : [
+              {
+                "attributes" : {
+                  "Name" : "Diet"
+                },
+                "children" : [
+                  {
+                    "attributes" : {
+                      "Name" : "Herbivore",
+                      "Value" : "0"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Member",
+                    "name" : "Member",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "Carnivore",
+                      "Value" : "1"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Member",
+                    "name" : "Member",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "Omnivore",
+                      "Value" : "2"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Member",
+                    "name" : "Member",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  }
+                ],
+                "localName" : "EnumType",
+                "name" : "EnumType",
+                "namespaces" : {
+
+                }
+              },
+              {
+                "attributes" : {
+                  "IsFlags" : "true",
+                  "Name" : "Features"
+                },
+                "children" : [
+                  {
+                    "attributes" : {
+                      "Name" : "Stripes",
+                      "Value" : "1"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Member",
+                    "name" : "Member",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "Spots",
+                      "Value" : "2"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Member",
+                    "name" : "Member",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "Mane",
+                      "Value" : "4"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Member",
+                    "name" : "Member",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  }
+                ],
+                "localName" : "EnumType",
+                "name" : "EnumType",
+                "namespaces" : {
+
+                }
+              },
+              {
+                "attributes" : {
+                  "Name" : "Area",
+                  "UnderlyingType" : "Edm.Decimal"
+                },
+                "children" : [
+
+                ],
+                "localName" : "TypeDefinition",
+                "name" : "TypeDefinition",
+                "namespaces" : {
+
+                },
+                "text" : ""
+              },
+              {
+                "attributes" : {
+                  "Name" : "Enclosure"
+                },
+                "children" : [
+                  {
+                    "attributes" : {
+                      "Name" : "Zone",
+                      "Type" : "Edm.String"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Property",
+                    "name" : "Property",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "Opened",
+                      "Type" : "Edm.Date"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Property",
+                    "name" : "Property",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "Area",
+                      "Type" : "Self.Area"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Property",
+                    "name" : "Property",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  }
+                ],
+                "localName" : "ComplexType",
+                "name" : "ComplexType",
+                "namespaces" : {
+
+                }
+              },
+              {
+                "attributes" : {
+                  "BaseType" : "Self.Enclosure",
+                  "Name" : "Aviary"
+                },
+                "children" : [
+                  {
+                    "attributes" : {
+                      "Name" : "Height",
+                      "Type" : "Edm.Double"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Property",
+                    "name" : "Property",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  }
+                ],
+                "localName" : "ComplexType",
+                "name" : "ComplexType",
+                "namespaces" : {
+
+                }
+              },
+              {
+                "attributes" : {
+                  "Name" : "Animal"
+                },
+                "children" : [
+                  {
+                    "attributes" : {
+
+                    },
+                    "children" : [
+                      {
+                        "attributes" : {
+                          "Name" : "Id"
+                        },
+                        "children" : [
+
+                        ],
+                        "localName" : "PropertyRef",
+                        "name" : "PropertyRef",
+                        "namespaces" : {
+
+                        },
+                        "text" : ""
+                      }
+                    ],
+                    "localName" : "Key",
+                    "name" : "Key",
+                    "namespaces" : {
+
+                    }
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "Id",
+                      "Nullable" : "false",
+                      "Type" : "Edm.Int32"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Property",
+                    "name" : "Property",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "Name",
+                      "Type" : "Edm.String"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Property",
+                    "name" : "Property",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "Diet",
+                      "Type" : "Self.Diet"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Property",
+                    "name" : "Property",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "Features",
+                      "Type" : "Self.Features"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Property",
+                    "name" : "Property",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "Born",
+                      "Type" : "Edm.Date"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Property",
+                    "name" : "Property",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "Home",
+                      "Type" : "Self.Enclosure"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Property",
+                    "name" : "Property",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "Nicknames",
+                      "Nullable" : "false",
+                      "Type" : "Collection(Edm.String)"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Property",
+                    "name" : "Property",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "PastHomes",
+                      "Type" : "Collection(Self.Enclosure)"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Property",
+                    "name" : "Property",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "Keeper",
+                      "Partner" : "Animals",
+                      "Type" : "Self.Keeper"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "NavigationProperty",
+                    "name" : "NavigationProperty",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  }
+                ],
+                "localName" : "EntityType",
+                "name" : "EntityType",
+                "namespaces" : {
+
+                }
+              },
+              {
+                "attributes" : {
+                  "BaseType" : "Self.Animal",
+                  "Name" : "Lion"
+                },
+                "children" : [
+                  {
+                    "attributes" : {
+                      "Name" : "MaxRoar",
+                      "Type" : "Edm.Int32"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Property",
+                    "name" : "Property",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  }
+                ],
+                "localName" : "EntityType",
+                "name" : "EntityType",
+                "namespaces" : {
+
+                }
+              },
+              {
+                "attributes" : {
+                  "Name" : "Keeper"
+                },
+                "children" : [
+                  {
+                    "attributes" : {
+
+                    },
+                    "children" : [
+                      {
+                        "attributes" : {
+                          "Name" : "Code"
+                        },
+                        "children" : [
+
+                        ],
+                        "localName" : "PropertyRef",
+                        "name" : "PropertyRef",
+                        "namespaces" : {
+
+                        },
+                        "text" : ""
+                      }
+                    ],
+                    "localName" : "Key",
+                    "name" : "Key",
+                    "namespaces" : {
+
+                    }
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "Code",
+                      "Nullable" : "false",
+                      "Type" : "Edm.String"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Property",
+                    "name" : "Property",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "Name",
+                      "Type" : "Edm.String"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Property",
+                    "name" : "Property",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "Animals",
+                      "Partner" : "Keeper",
+                      "Type" : "Collection(Self.Animal)"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "NavigationProperty",
+                    "name" : "NavigationProperty",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  }
+                ],
+                "localName" : "EntityType",
+                "name" : "EntityType",
+                "namespaces" : {
+
+                }
+              },
+              {
+                "attributes" : {
+                  "IsBound" : "true",
+                  "Name" : "Age"
+                },
+                "children" : [
+                  {
+                    "attributes" : {
+                      "Name" : "animal",
+                      "Nullable" : "false",
+                      "Type" : "Self.Animal"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Parameter",
+                    "name" : "Parameter",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "On",
+                      "Nullable" : "false",
+                      "Type" : "Edm.Date"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Parameter",
+                    "name" : "Parameter",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Type" : "Edm.Int32"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "ReturnType",
+                    "name" : "ReturnType",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  }
+                ],
+                "localName" : "Function",
+                "name" : "Function",
+                "namespaces" : {
+
+                }
+              },
+              {
+                "attributes" : {
+                  "IsBound" : "true",
+                  "Name" : "Heaviest"
+                },
+                "children" : [
+                  {
+                    "attributes" : {
+                      "Name" : "animals",
+                      "Nullable" : "false",
+                      "Type" : "Collection(Self.Animal)"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Parameter",
+                    "name" : "Parameter",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Type" : "Self.Animal"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "ReturnType",
+                    "name" : "ReturnType",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  }
+                ],
+                "localName" : "Function",
+                "name" : "Function",
+                "namespaces" : {
+
+                }
+              },
+              {
+                "attributes" : {
+                  "IsBound" : "true",
+                  "Name" : "AnimalsIn"
+                },
+                "children" : [
+                  {
+                    "attributes" : {
+                      "Name" : "keeper",
+                      "Nullable" : "false",
+                      "Type" : "Self.Keeper"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Parameter",
+                    "name" : "Parameter",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "Zones",
+                      "Nullable" : "false",
+                      "Type" : "Collection(Edm.String)"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Parameter",
+                    "name" : "Parameter",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Nullable" : "false",
+                      "Type" : "Collection(Self.Animal)"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "ReturnType",
+                    "name" : "ReturnType",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  }
+                ],
+                "localName" : "Function",
+                "name" : "Function",
+                "namespaces" : {
+
+                }
+              },
+              {
+                "attributes" : {
+                  "Name" : "CountByDiet"
+                },
+                "children" : [
+                  {
+                    "attributes" : {
+                      "Name" : "Diet",
+                      "Nullable" : "false",
+                      "Type" : "Self.Diet"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Parameter",
+                    "name" : "Parameter",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Nullable" : "false",
+                      "Type" : "Edm.Int64"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "ReturnType",
+                    "name" : "ReturnType",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  }
+                ],
+                "localName" : "Function",
+                "name" : "Function",
+                "namespaces" : {
+
+                }
+              },
+              {
+                "attributes" : {
+                  "IsBound" : "true",
+                  "IsComposable" : "true",
+                  "Name" : "Caretaker"
+                },
+                "children" : [
+                  {
+                    "attributes" : {
+                      "Name" : "animal",
+                      "Nullable" : "false",
+                      "Type" : "Self.Animal"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Parameter",
+                    "name" : "Parameter",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Type" : "Self.Keeper"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "ReturnType",
+                    "name" : "ReturnType",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  }
+                ],
+                "localName" : "Function",
+                "name" : "Function",
+                "namespaces" : {
+
+                }
+              },
+              {
+                "attributes" : {
+                  "IsBound" : "true",
+                  "IsComposable" : "true",
+                  "Name" : "CurrentHome"
+                },
+                "children" : [
+                  {
+                    "attributes" : {
+                      "Name" : "animal",
+                      "Nullable" : "false",
+                      "Type" : "Self.Animal"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Parameter",
+                    "name" : "Parameter",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Type" : "Self.Enclosure"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "ReturnType",
+                    "name" : "ReturnType",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  }
+                ],
+                "localName" : "Function",
+                "name" : "Function",
+                "namespaces" : {
+
+                }
+              },
+              {
+                "attributes" : {
+                  "IsBound" : "true",
+                  "Name" : "Move"
+                },
+                "children" : [
+                  {
+                    "attributes" : {
+                      "Name" : "animal",
+                      "Nullable" : "false",
+                      "Type" : "Self.Animal"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Parameter",
+                    "name" : "Parameter",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "To",
+                      "Nullable" : "false",
+                      "Type" : "Self.Enclosure"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Parameter",
+                    "name" : "Parameter",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Type" : "Self.Enclosure"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "ReturnType",
+                    "name" : "ReturnType",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  }
+                ],
+                "localName" : "Action",
+                "name" : "Action",
+                "namespaces" : {
+
+                }
+              },
+              {
+                "attributes" : {
+                  "IsBound" : "true",
+                  "Name" : "Feed"
+                },
+                "children" : [
+                  {
+                    "attributes" : {
+                      "Name" : "animal",
+                      "Nullable" : "false",
+                      "Type" : "Self.Animal"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Parameter",
+                    "name" : "Parameter",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  }
+                ],
+                "localName" : "Action",
+                "name" : "Action",
+                "namespaces" : {
+
+                }
+              },
+              {
+                "attributes" : {
+                  "Name" : "Admit"
+                },
+                "children" : [
+                  {
+                    "attributes" : {
+                      "Name" : "Name",
+                      "Nullable" : "false",
+                      "Type" : "Edm.String"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Parameter",
+                    "name" : "Parameter",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "Diet",
+                      "Type" : "Self.Diet"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Parameter",
+                    "name" : "Parameter",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Name" : "Keeper",
+                      "Type" : "Self.Keeper"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "Parameter",
+                    "name" : "Parameter",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Type" : "Self.Animal"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "ReturnType",
+                    "name" : "ReturnType",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  }
+                ],
+                "localName" : "Action",
+                "name" : "Action",
+                "namespaces" : {
+
+                }
+              },
+              {
+                "attributes" : {
+                  "Name" : "Container"
+                },
+                "children" : [
+                  {
+                    "attributes" : {
+                      "EntityType" : "Self.Animal",
+                      "Name" : "Animals"
+                    },
+                    "children" : [
+                      {
+                        "attributes" : {
+                          "Path" : "Keeper",
+                          "Target" : "Staff"
+                        },
+                        "children" : [
+
+                        ],
+                        "localName" : "NavigationPropertyBinding",
+                        "name" : "NavigationPropertyBinding",
+                        "namespaces" : {
+
+                        },
+                        "text" : ""
+                      }
+                    ],
+                    "localName" : "EntitySet",
+                    "name" : "EntitySet",
+                    "namespaces" : {
+
+                    }
+                  },
+                  {
+                    "attributes" : {
+                      "EntityType" : "Self.Keeper",
+                      "Name" : "Staff"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "EntitySet",
+                    "name" : "EntitySet",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Action" : "Self.Admit",
+                      "EntitySet" : "Animals",
+                      "Name" : "AdmitAnimal"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "ActionImport",
+                    "name" : "ActionImport",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  },
+                  {
+                    "attributes" : {
+                      "Function" : "Self.CountByDiet",
+                      "Name" : "CountByDiet"
+                    },
+                    "children" : [
+
+                    ],
+                    "localName" : "FunctionImport",
+                    "name" : "FunctionImport",
+                    "namespaces" : {
+
+                    },
+                    "text" : ""
+                  }
+                ],
+                "localName" : "EntityContainer",
+                "name" : "EntityContainer",
+                "namespaces" : {
+
+                }
+              }
+            ],
+            "localName" : "Schema",
+            "name" : "Schema",
+            "namespaces" : {
+              "" : "http:\/\/docs.oasis-open.org\/odata\/ns\/edm"
+            }
+          }
+        ],
+        "localName" : "DataServices",
+        "name" : "edmx:DataServices",
+        "namespaces" : {
+
+        }
+      }
+    ],
+    "localName" : "Edmx",
+    "name" : "edmx:Edmx",
+    "namespaces" : {
+      "edmx" : "http:\/\/docs.oasis-open.org\/odata\/ns\/edmx"
+    }
+  }
+}

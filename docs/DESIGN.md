@@ -66,7 +66,7 @@ object is for, and what is not here yet.
 |---|---|---|---|
 | `ODataIncrementalStore` | coordinator | Knows the rows, members, ETags, edit links and streams it has read, what the service does not serve of each object, and each tracked set's rows and delta link. Decides the order of a save's requests, what a failure means (a 412 or 404 is a save conflict), what the service's Capabilities let it send and what is then done here (sorting, paging, counting, grouping, computing), and what a save may not send (`Validation.*`). Prepares fetches, rows, relationships and saves, then answers Core Data from what it read; posts the service's `Core.Messages` as a notification; reads what changed at the service. | client, mapper, query builder, schema, `ODataAggregation` |
 | `ODataStreamTransfer` | service provider | One download, upload or removal of an object's stream, or a new media entity made by its stream; tells its target when it is done, with the bytes, the content type, the media ETag or the error. | store |
-| `ODataClient` | service provider | Sends a request with the configuration's headers and reports the response or the error to a target. Sends requests as one change set of a `$batch`, multipart or JSON, and reports a response a request, or the error of the one that failed. Makes a JSON request with its ETag. | configuration, transport, `ODataExchange`, `ODataBatchPart` |
+| `ODataClient` | service provider | Sends a request with the configuration's headers and reports the response or the error to a target. Decides what is sent again: without `$expand` casts after a 400 or 501, a repeatable request that got no answer, and with refreshed credentials after a 401. Sends requests as one change set of a `$batch`, multipart or JSON, and reports a response a request, or the error of the one that failed. Makes a JSON request with its ETag. | configuration, transport, `ODataExchange`, `ODataBatchPart` |
 | `ODataBatchPart` | information holder | One HTTP message of a batch: a request or a response, its headers, body and Content-ID. `ODataBatch.j`'s functions write and read the bodies. | client |
 | `ODataExchange` | information holder | One request and what came of it; tells its target once. | transport, client |
 | `ODataXHRTransport` | interfacer | Starts an exchange over XMLHttpRequest and finishes it. Knows which headers a browser keeps to itself, and leaves them out there. Turns the run loop after an answer. Anything answering `-startExchange:` is a transport. | `ODataExchange` |
@@ -77,6 +77,11 @@ object is for, and what is not here yet.
 | `ODataPredicateTranslator` | service provider | Turns a `CPPredicate` into a `$filter` expression, or says it cannot. | mapper, expressions |
 | `ODataQueryBuilder` | service provider | Decides the query options and URL of a fetch, a read by key and a relationship. | mapper, translator, `ODataQueryOptions` |
 | `ODataExpression`, `ODataQueryOptions`, `ODataApply` | structurer | The OData URL grammar: parse, hold and write expressions and options. | `OISLexer` |
+| `ODataPredicateBuilder` | service provider | Turns a parsed `$filter` into a `CPPredicate` and a `$orderby` into sort descriptors, or says why not (400, 501): the translator's other half. | mapper, expressions, `ODataRegex` |
+| `ODataRegex` | structurer | A regular expression as a tree: read from and written in ECMAScript's syntax (`matchesPattern`), MATCHES' and LIKE's. Decides what one dialect cannot say of another's. | translator, builder |
+| `ODataFunctionExpression`, `ODataTheseExpression`, `ODataSortDescriptor` | information holder | A service's function in a predicate or an ordering, `$these`, and an ordering by an expression: what the translator and the query builder write. | translator, query builder |
+| `ODataCSDL` | service provider | Turns `$metadata` in CSDL JSON into CSDL XML and back, so the schema reads one. | `OISXML`, schema |
+| `ODataModelBuilder` | service provider | Makes a managed object model from a schema, and a model document from a model. Decides a generated model's version, and whether the service's schema is still the one it was made from. | schema, mapper |
 | `ODataResourceIdentifier` | information holder | An entity's set and key; its canonical path; the reference object of an object ID. | value coder |
 
 Controllers are the application's; nothing here presents anything.
@@ -88,29 +93,28 @@ of its objects does what.
 Marked `// LATER: <what>` where it would be, and tests that need it are
 kept as `later_test…`.
 
-- The retries the synchronous client has: without `$expand` casts after a
-  400 or 501, of a repeatable request, and with refreshed credentials
-  after a 401.
-- `ODataModelBuilder` (a model from a schema, and its version check),
-  `ODataCSDL` (CSDL in JSON), `ODataRegex` (LIKE and MATCHES are refused),
-  `ODataFunctionExpression` and `ODataSortDescriptor`.
-- In the store: batch updates and deletes and persistent history (the
-  port's `CPBatchUpdateRequest`, `CPBatchDeleteRequest` and
-  `CPPersistentHistory…` are not on its master yet; `ODataHistoryTest.j`
-  keeps what asks for them), tracing (OTelKit's spans, here and in the
-  client), keys the client gives, and `Repeatability.Supported`. Of the
+- Operation calls (`ODataOperationCall`): an `ODataFunctionExpression`
+  is written into `$filter` and `$orderby`, but evaluated in memory it has
+  no value, where ODataKit's calls the function. `ODataClassWriter`
+  (classes for a model's entities, with their operations as methods), and
+  `+[ODataModelBuilder writeModel:toPackage:]`: a page has no files.
+- In the store: batch updates and deletes and persistent history
+  (`ODataHistoryTest.j` keeps what asks for them), tracing (OTelKit's
+  spans, here and in the client), and keys the client gives. Of the
   `Validation` vocabulary the store checks `MultipleOf` and `Constraint`
   before it sends; the rest (`Minimum`, `Pattern`…) is the generated
-  model's validation in ODataKit, so `ODataModelBuilder`'s.
-- The service side (`ODataService`, `ODataPredicateBuilder`), which most of
-  `ODataPredicatePairTest.j` needs.
+  model's validation in ODataKit.
+- Serving requests (`ODataService`, its handlers, requests and replies),
+  which `ODataPredicatePairTest.j`'s grouping and expansion tests ask. A
+  service answers a request from a store it reads at once, and here
+  nothing waits; and a page is a client. What of that side is pure is
+  here: `ODataPredicateBuilder`, with the parsers it reads from.
 - A page on another origin than its service: the service has to answer
   the browser's preflights, and `ois-serve` answers OPTIONS with 405
   unless it is given a CORS stage. `Examples/Catalog` runs in a browser on
   its service's origin (its `serve.js` passes `/odata/` on), and
   `Scripts/live-check.sh` runs the store against a running `ois-serve`
   over Node's XMLHttpRequest, which has no CORS.
-- A translation of ODataKit's `ODataXMLTests.m`.
 
 ## Differences from ODataKit
 
@@ -135,6 +139,24 @@ kept as `later_test…`.
   `ODataServiceTests.m` cases asked of a service written down in the test
   (`Tests/ODataStoreFeaturesTest.j`, `Tests/OISScriptedTransport.j`), there
   being no `ODataService` here to ask.
+- The client's methods that wait in ODataKit (`-JSONAtURL:error:`,
+  `-sendJSONMethod:…`, `-metadataWithError:`, the store's
+  `+modelForServiceAtURL:options:error:`) take a `completionHandler:`
+  instead of answering.
+- MATCHES is a `RegExp`'s here (with the flag `s`), not ICU's. `ODataRegex`
+  reads and writes that dialect: `.` is any one code unit, classes and
+  word boundaries are ASCII's, and what only ICU has (`\A`, `\z`,
+  possessive repeats, `(?i)`) is refused. So `trim()`, read by the builder
+  as a pattern of `\s`, is written back by the client in 4.01, which
+  ODataKit's refuses.
+- A generated model's entities are of `CPManagedObject`, and the model is
+  not written to a package.
+- The builder's ranges of a number (`floor(p) le 18` is `p < 19`) have a
+  plain number for a bound unless the attribute is a Decimal; its
+  ordering by a value is asked with
+  `+[ODataPredicateBuilder objects:sortedUsingDescriptors:]`.
+- `ODataXMLTest.j` holds OISXML to what NSXML read (a fixture,
+  `Scripts/nsxml-trees.m`), not to NSXML itself.
 
 ## Cappuccino
 
@@ -157,7 +179,20 @@ around, and the mark goes with the fix:
   function expression. So a key path expression is the evaluated object's
   only when its operand is (`OISIsKeyPathExpression`).
 - A `CPDecimalNumber` and a plain number of the same value are not
-  `-isEqual:`, so a `CPSet` counts them as two (`OISCountDistinct`).
+  `-isEqual:`, so a `CPSet` counts them as two (`OISCountDistinct`), and
+  `unitPrice == 18` selects no Decimal 18; and a plain number does not
+  `-compare:` with a `CPDecimalNumber` (`OISBound`).
+- `CPExpression`'s functions have no `lowercase:` and `uppercase:`, and
+  `add:to:` joins a `CPDecimalNumber`'s text to the other number's.
+  `ODataPredicateBuilder.j` adds the first two and mends the third where
+  it loads. There is no `+expressionWithFormat:`.
+- LIKE is not NSPredicate's: `?` is read as `.?`, `[`, `]` and `\` are
+  not escaped, a backslash escapes nothing, and `*` stops at a line break.
+  `ODataRegex` keeps NSPredicate's meaning of a LIKE pattern.
+- `-sortUsingDescriptors:` reads a descriptor's key, direction and
+  selector, and never asks it to compare (`OISValueSortDescriptor`,
+  `ODataSortDescriptor`).
+- `CPCountedSet` is not defined by `Foundation.j`.
 - The compiler writes `(a ? b : c) ? d : e` as `a ? b : (c ? d : e)`, and
   a trailing `//` comment on an ivar line with `@accessors` can stop a
   file loading.

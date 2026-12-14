@@ -160,8 +160,8 @@ var OISSetBasic = function(/* CPURLRequest */ request, /* CPURLCredential */ cre
     // Requests that change something carry Repeatability-Request-ID and
     // Repeatability-First-Sent (OData Repeatable Requests). Set from
     // $metadata (Repeatability.Supported on the container).
-    // LATER: one that gets no answer at all is sent again, as it was, up
-    // to twice; the client's waiting -sendRequest:error: does that.
+    // One that gets no answer at all is sent again, as it was, up to
+    // twice (the client's -sendRequest:completionHandler:).
     BOOL     _repeatable         @accessors(property=repeatable);
     // ODataIncrementalStoreRespondAsyncOption; and how long to poll a status
     // monitor before giving up (and DELETE-ing it). Default: 600 seconds.
