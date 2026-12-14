@@ -271,11 +271,7 @@ var OISSchemaFacts = function(schema)
     }
 
     [facts setObject:[[[schema operationImports] allKeys] sortedArrayUsingSelector:@selector(compare:)] forKey:@"imports"];
-    // CAPPUCCINO: a CPDecimalNumber and a plain number of the same value are
-    // not -isEqual: (a Decimal="0" is the one read from XML, and the other
-    // read from JSON's 0), so the annotations are compared as they describe
-    // themselves.
-    [facts setObject:[([schema annotations] || @{}) description] forKey:@"annotations"];
+    [facts setObject:[schema annotations] || @{} forKey:@"annotations"];
 
     return facts;
 };

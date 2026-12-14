@@ -168,10 +168,6 @@ kept as `later_test…`.
   ODataKit's refuses.
 - A generated model's entities are of `CPManagedObject`, and the model is
   not written to a package.
-- The builder's ranges of a number (`floor(p) le 18` is `p < 19`) have a
-  plain number for a bound unless the attribute is a Decimal; its
-  ordering by a value is asked with
-  `+[ODataPredicateBuilder objects:sortedUsingDescriptors:]`.
 - `ODataXMLTest.j` holds OISXML to what NSXML read (a fixture,
   `Scripts/nsxml-trees.m`), not to NSXML itself.
 
@@ -191,32 +187,34 @@ around, and the mark goes with the fix:
   password), and no `CPURLComponents`: a URL's query is changed by hand.
 - `-[CPURL path]` keeps the percent escapes `NSURL`'s resolves, and takes
   an `@` in the path for the end of a user's name:
-  `…/Products/$filter(@f)/$each` has the path `/$each`. The text of the
-  URL is right, and is what is sent; the tests' transport reads the path
-  from it.
+  `…/Products/$filter(@f)/$each` has the path `/$each`. The second is
+  fixed in the fork, in the runtime's `CFURL.js`, which under Node is
+  again the package's own copy. The text of the URL is right, and is
+  what is sent; the tests' transport reads the path from it.
 - The predicate parser: a key path of a variable (`$s.city`) or of a
   subquery (`SUBQUERY(…).@count`) is a key path expression whose operand
   is the variable or the subquery, where Cocoa's is a `valueForKeyPath:`
   function expression. So a key path expression is the evaluated object's
   only when its operand is (`OISIsKeyPathExpression`).
-- A `CPDecimalNumber` and a plain number of the same value are not
-  `-isEqual:`, so a `CPSet` counts them as two (`OISCountDistinct`), and
-  `unitPrice == 18` selects no Decimal 18; and a plain number does not
-  `-compare:` with a `CPDecimalNumber` (`OISBound`).
-- `CPExpression`'s functions have no `lowercase:` and `uppercase:`, and
-  `add:to:` joins a `CPDecimalNumber`'s text to the other number's.
-  `ODataPredicateBuilder.j` adds the first two and mends the third where
-  it loads. There is no `+expressionWithFormat:`.
-- LIKE is not NSPredicate's: `?` is read as `.?`, `[`, `]` and `\` are
-  not escaped, a backslash escapes nothing, and `*` stops at a line break.
-  `ODataRegex` keeps NSPredicate's meaning of a LIKE pattern.
-- `-sortUsingDescriptors:` reads a descriptor's key, direction and
-  selector, and never asks it to compare (`OISValueSortDescriptor`,
-  `ODataSortDescriptor`).
-- `CPCountedSet` is not defined by `Foundation.j`.
+- A `CPDecimalNumber` and a plain number of the same value are
+  `-isEqual:` in the fork, but keep their `UID`s, which is what a `CPSet`
+  keeps its members by: it still counts them as two
+  (`OISCountDistinct`).
 - The compiler writes `(a ? b : c) ? d : e` as `a ? b : (c ? d : e)`, and
   a trailing `//` comment on an ivar line with `@accessors` can stop a
   file loading.
+
+Found here and fixed in the fork since, their workarounds gone:
+`lowercase:` and `uppercase:` among `CPExpression`'s functions; `add:to:`
+and the other arithmetic functions joining a `CPDecimalNumber`'s text to
+the other number's; a decimal 18 not `-isEqual:` to 18, so that
+`unitPrice == 18` selected no Decimal 18; LIKE read as a regular
+expression (`ODataRegex` keeps NSPredicate's meaning of a LIKE pattern
+for what is sent to a service); `-sortUsingDescriptors:` never asking a
+descriptor to compare (`OISValueSortDescriptor`, `ODataSortDescriptor`
+sort an array as they are); `CPCountedSet` missing from `Foundation.j`;
+`+[CPExpression expressionWithFormat:]`; and dictionaries not equal when
+a value of one is 0 and the other's a decimal 0.
 
 The marks in `ODataSchema.j` are of the language, not of a bug: an ivar
 starts nil, a message to nil answers nil, and `a ?: b` is not `a || b`.

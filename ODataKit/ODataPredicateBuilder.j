@@ -37,61 +37,6 @@
 @import "ODataSchema.j"
 @import "ODataPropertyMapper.j"
 
-@class _CPKeyPathExpression
-
-// CAPPUCCINO: CPExpression's functions have no lowercase: and no
-// uppercase:, which Cocoa's have (and +expressionForFunction:arguments:
-// raises for a function it has not): they are added here, to the class
-// whose methods the functions are. And add:to: adds with +, which joins
-// a CPDecimalNumber's text to the other number's (18 add 1 is "181"), so
-// what a Decimal property is added to is wrong: it is given the numbers'
-// values. (With class_addMethod: the compiler takes no category of
-// CPPredicateUtilities, a class Foundation.j does not declare to it.)
-var OISMendFunctions = function()
-{
-    var utilities = objj_getClass("CPPredicateUtilities");
-
-    if (!utilities || utilities.OISMended)
-        return;
-
-    utilities.OISMended = YES;
-
-    var add = function(/* CPString */ name, /* Function */ fold)
-        {
-            var selector = sel_getUid(name);
-
-            if (!class_getClassMethod(utilities, selector))
-                class_addMethod(utilities.isa, selector, function(self, _cmd, string)
-                {
-                    return typeof string === "string" ? fold(string) : nil;
-                }, "");
-        },
-        plain = function(/* id */ number)
-        {
-            return number != nil && [number isKindOfClass:[CPDecimalNumber class]] ? [number doubleValue] : number;
-        },
-        addTo = sel_getUid("add:to:"),
-        method = class_getClassMethod(utilities, addTo),
-        adding = method ? method_getImplementation(method) : nil;
-
-    add("lowercase:", function(string)
-    {
-        return [string lowercaseString];
-    });
-    add("uppercase:", function(string)
-    {
-        return [string uppercaseString];
-    });
-
-    if (adding)
-        class_addMethod(utilities.isa, addTo, function(self, _cmd, n, m)
-        {
-            return adding(self, _cmd, plain(n), plain(m));
-        }, "");
-};
-
-OISMendFunctions();
-
 var OISTermValue = 0,       // a scalar: an attribute's value, a count, a computed value
     OISTermEntity = 1,      // one object: $it, a lambda's variable, a to-one relationship
     OISTermCollection = 2,  // a to-many relationship
@@ -282,19 +227,6 @@ var OISPlainNumber = function(/* CPNumber */ number)
         return number;
 
     return [number doubleValue];
-};
-
-// PORT: a bound of a range a number is compared with (floor(p) le 18 is
-// p < 19) is a decimal in ODataKit, whatever the attribute holds. A plain
-// number here does not compare with a CPDecimalNumber (CAPPUCCINO:
-// -[CPNumber compare:] takes it for a number), so the bound is a decimal
-// only where the attribute's values are.
-var OISBound = function(/* id */ bound, /* CPAttributeDescription */ attribute)
-{
-    if (![bound isKindOfClass:[CPDecimalNumber class]] || [attribute attributeType] == CPDecimalAttributeType)
-        return bound;
-
-    return [bound doubleValue];
 };
 
 var OISAnd = function(/* CPPredicate */ a, /* CPPredicate */ b)
@@ -653,12 +585,9 @@ var OISMaxDateRanges = 200;
         if (![t keyPath])
             return [CPExpression expressionForVariable:[t variable]];
 
-        // PORT: ODataKit formats "$variable.keyPath" (generated variable
-        // names and model property names only). CAPPUCCINO: CPExpression
-        // has no +expressionWithFormat:; a key path of a variable is the
-        // key path expression whose operand is the variable, as
-        // CPPredicate's own parser makes it.
-        return [[_CPKeyPathExpression alloc] initWithOperand:[CPExpression expressionForVariable:[t variable]] andKeyPath:[t keyPath]];
+        // "$variable.keyPath" (generated variable names and model
+        // property names only).
+        return [CPExpression expressionWithFormat:@"$" + [t variable] + @"." + [t keyPath]];
     }
 
     return [t keyPath] ? [CPExpression expressionForKeyPath:[t keyPath]] : [CPExpression expressionForEvaluatedObject];
@@ -2294,14 +2223,14 @@ var OISMaxDateRanges = 200;
         {
             interval = function(/* CPDecimalNumber */ m)
             {
-                return OISIntervalMake(OISBound(m, attribute), YES, OISBound([m decimalNumberByAdding:one], attribute), NO);
+                return OISIntervalMake(m, YES, [m decimalNumberByAdding:one], NO);
             };
         }
         else if (f === @"ceiling")
         {
             interval = function(/* CPDecimalNumber */ m)
             {
-                return OISIntervalMake(OISBound([m decimalNumberBySubtracting:one], attribute), NO, OISBound(m, attribute), YES);
+                return OISIntervalMake([m decimalNumberBySubtracting:one], NO, m, YES);
             };
         }
         else
@@ -2310,8 +2239,8 @@ var OISMaxDateRanges = 200;
             {
                 var sign = [m compare:[CPDecimalNumber zero]];
 
-                return OISIntervalMake(OISBound([m decimalNumberBySubtracting:half], attribute), sign != CPOrderedAscending && sign != CPOrderedSame,
-                                       OISBound([m decimalNumberByAdding:half], attribute), sign == CPOrderedAscending);
+                return OISIntervalMake([m decimalNumberBySubtracting:half], sign != CPOrderedAscending && sign != CPOrderedSame,
+                                       [m decimalNumberByAdding:half], sign == CPOrderedAscending);
             };
         }
     }
@@ -3102,10 +3031,6 @@ var OISSimplified = function(/* CPPredicate */ p)
 // PORT: ODataKit's NSSortDescriptor with a comparator, which CPSortDescriptor
 // has none of: each object's value of an expression, compared, nulls first,
 // as OData sorts them ascending.
-// CAPPUCCINO: -sortUsingDescriptors: reads a descriptor's key, direction
-// and selector and never asks it to compare, so an array is not sorted by
-// these with it: +[ODataPredicateBuilder objects:sortedUsingDescriptors:]
-// asks each descriptor.
 @implementation OISValueSortDescriptor : CPSortDescriptor
 {
     CPExpression _value;
@@ -3415,30 +3340,6 @@ var OISSimplified = function(/* CPPredicate */ p)
     }
 
     return descriptors;
-}
-
-// PORT: the objects in the order the descriptors give, each descriptor
-// asked to compare (see OISValueSortDescriptor): what
-// -sortedArrayUsingDescriptors: is in ODataKit, for the descriptors
-// -sortDescriptorsForOrderBy:entity:computed:inMemory:error: makes.
-+ (CPArray)objects:(CPArray)objects sortedUsingDescriptors:(CPArray)descriptors
-{
-    var sorted = [objects mutableCopy];
-
-    [sorted sortUsingFunction:function(a, b)
-    {
-        for (var i = 0; i < [descriptors count]; i++)
-        {
-            var order = [descriptors[i] compareObject:a withObject:b];
-
-            if (order != CPOrderedSame)
-                return order;
-        }
-
-        return CPOrderedSame;
-    } context:nil];
-
-    return sorted;
 }
 
 // $orderby: each item a property path through to-one relationships, or a

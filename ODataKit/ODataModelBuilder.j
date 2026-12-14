@@ -542,7 +542,7 @@ var OISAddUserInfo = function(/* OISXMLElement */ parent, /* CPDictionary */ inf
 
     // Entity names: the type's name, unless two namespaces share it.
     var entities = {},  // qualified type -> entity
-        simpleNames = {};  // PORT: a name's count; Foundation.j does not import CPCountedSet
+        simpleNames = {};  // PORT: a name's count, under "$" and the name: a type may be named as a property every object has
 
     for (var i = 0; i < [typeNames count]; i++)
     {

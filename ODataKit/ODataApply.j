@@ -1329,9 +1329,10 @@ var OISAddValues = function(values, value)
 };
 
 // CAPPUCCINO: a CPDecimalNumber and a plain number of the same value are
-// not -isEqual: (NSDecimalNumber's 2 and @2 are), so a CPSet counts them as
-// two. How many of values are different: a set's count, a plain number
-// taken as the decimal number it is.
+// -isEqual: but keep their UIDs, which a CPSet keeps its members by, so it
+// counts them as two (an NSSet has NSDecimalNumber's 2 and @2 as one).
+// How many of values are different: a set's count, a plain number taken
+// as the decimal number it is.
 var OISCountDistinct = function(values)
 {
     var distinct = [CPSet set];

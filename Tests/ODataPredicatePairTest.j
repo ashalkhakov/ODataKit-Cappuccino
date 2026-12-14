@@ -562,13 +562,8 @@ var OISWithoutETags = function(/* id */ json)
 
 - (void)testWhatTheClientWrites
 {
-    // CAPPUCCINO: a CPDecimalNumber and a plain number of the same value are
-    // not -isEqual:, so "unitPrice == 18" as CPPredicate reads it selects
-    // nothing in the store it is compared with: the 18 is a decimal here.
-    var eighteen = [CPDecimalNumber decimalNumberWithString:@"18"];
-
     [self assertClientPredicates:[
-        [CPPredicate predicateWithFormat:@"unitPrice == %@", eighteen], [CPPredicate predicateWithFormat:@"unitPrice != %@", eighteen], @"unitPrice > 20", @"unitPrice >= 21.35", @"unitPrice < 10", @"unitPrice <= 10",
+        @"unitPrice == 18", @"unitPrice != 18", @"unitPrice > 20", @"unitPrice >= 21.35", @"unitPrice < 10", @"unitPrice <= 10",
         @"discontinued == YES", @"discontinued == NO", @"name == nil", @"unitPrice == nil", @"unitPrice != nil", @"quantityPerUnit == nil",
         @"name == 'Chai'", @"name ==[c] 'chai'", @"name !=[c] 'chai'",
         @"name BEGINSWITH 'Chef'", @"name BEGINSWITH[c] 'chai'", @"name ENDSWITH 'Mix'", @"name CONTAINS 'Anton'", @"name CONTAINS[c] 'CHAI'",
@@ -1004,7 +999,6 @@ var OISWithoutETags = function(/* id */ json)
             @"tolower(ProductName) eq toupper(ProductName)": [],
             @"ProductID in (1,3,5)": [1, 3, 5],
             @"UnitPrice in (18,19.0,4.5)": [1, 2, 7],
-            // CAPPUCCINO: add:to: of a CPDecimalNumber (ODataPredicateBuilder.j).
             @"UnitPrice add 1 gt 20": [4, 5, 6],
             @"UnitPrice mul 2 lt 30": [3, 7],
             @"ProductID mod 2 eq 0": [2, 4, 6, 8],
@@ -1155,8 +1149,7 @@ var OISWithoutETags = function(/* id */ json)
 
     var context = [self catalogs][0],
         fetch = [CPFetchRequest fetchRequestWithEntityName:@"Product"],
-        // CAPPUCCINO: -sortedArrayUsingDescriptors: asks no descriptor to compare.
-        sorted = [ODataPredicateBuilder objects:[context executeFetchRequest:fetch error:@ref(error)] sortedUsingDescriptors:descriptors];
+        sorted = [[context executeFetchRequest:fetch error:@ref(error)] sortedArrayUsingDescriptors:descriptors];
 
     [self assert:[9, 8, 7, 6, 5, 4, 3, 2, 1] equals:[sorted valueForKey:@"id"]];
 
