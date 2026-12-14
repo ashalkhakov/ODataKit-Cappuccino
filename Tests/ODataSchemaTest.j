@@ -788,8 +788,7 @@ var OISSchemaFacts = function(schema)
     [self assertNull:[[schema property:@"Price" ofEntityType:product] maxLength]];
 }
 
-// LATER: ODataModelBuilder (+modelWithSchema:) is not translated.
-- (void)later_testModelsCarryTheVocabularies
+- (void)testModelsCarryTheVocabularies
 {
     // Core in userInfo, Validation as Core Data's own validation: an object
     // that breaks it fails at -save:, before the service is asked.
@@ -872,9 +871,12 @@ var OISSchemaFacts = function(schema)
 
     // And a model can be made of it: what Core Data has no type for is left
     // out or kept whole, never a failure.
-    // LATER: ODataModelBuilder -
-    //   model = [ODataModelBuilder modelWithSchema:schema], entity = its Store:
-    //   not nil, with an attribute `size`; and its Shelf is not nil.
+    var model = [ODataModelBuilder modelWithSchema:schema],
+        entity = [[model entitiesByName] objectForKey:@"Store"];
+
+    [self assertNotNull:entity];
+    [self assertNotNull:[[entity attributesByName] objectForKey:@"size"]];
+    [self assertNotNull:[[model entitiesByName] objectForKey:@"Shelf"]];
 }
 
 - (void)testTheServiceSaysWhichVersionsItSpeaks

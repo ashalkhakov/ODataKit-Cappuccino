@@ -18,11 +18,8 @@
 @import "ODataPredicateTranslator.j"
 @import "ODataSearchPredicate.j"
 @import "ODataTemporalPredicate.j"
+@import "ODataFunctionExpression.j"
 
-// LATER: ODataFunctionExpression (ODataFunctionExpression.j, which has
-// ODataSortDescriptor). It is asked for by name before it is named, so this
-// file loads without it.
-@class ODataSortDescriptor
 @class ODataSchema
 @class ODataSchemaEntityType
 
@@ -776,8 +773,7 @@ var OISGroupedLiteral = function(/* id */ value)
             var desc = descriptors[i],
                 by;
 
-            // LATER: ODataFunctionExpression
-            if (CPClassFromString(@"ODataSortDescriptor") && [desc isKindOfClass:[ODataSortDescriptor class]])
+            if ([desc isKindOfClass:[ODataSortDescriptor class]])
             {
                 // Any expression $filter could hold: a function's result, say.
                 by = [[self translatorFor:entity] expressionForValue:[desc expression] error:error];
