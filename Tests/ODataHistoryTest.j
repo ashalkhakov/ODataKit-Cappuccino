@@ -19,9 +19,8 @@
 // transport has delivered.
 // LATER: ODataModelBuilder - the model is +modelForServiceAtURL:'s in
 // ODataKit; here it is ODataSchemaTest.j's Zoo model, built in code.
-// LATER: persistent history - what each test asks of the history
-// (CPPersistentHistoryChangeRequest, transactions and their tokens) is
-// left out, and -testSavesAreTransactions waits whole.
+// A save is a -saveWithCompletionHandler:. The history is the store's own
+// and is asked for at once, through the context.
 
 @import <Foundation/Foundation.j>
 @import <OJUnit/OJTestCase.j>
@@ -120,6 +119,7 @@ var OISZooModel = function(/* CPArray */ extraAnimalAttributes)
 
     [description setType:[ODataIncrementalStore storeType]];
     [description setOption:_transport forKey:ODataIncrementalStoreTransportOption];
+    [description setOption:YES forKey:CPPersistentHistoryTrackingKey];
 
     for (var i = 0; i < keys.length; i++)
         [description setOption:[extra objectForKey:keys[i]] forKey:keys[i]];
@@ -163,6 +163,16 @@ var OISZooModel = function(/* CPArray */ extraAnimalAttributes)
             return all[i];
 
     return nil;
+}
+
+- (CPArray)historyAfter:(CPPersistentHistoryToken)token
+{
+    var error = nil,
+        result = [_context executeRequest:[CPPersistentHistoryChangeRequest fetchHistoryAfterToken:token] error:@ref(error)];
+
+    [self assertNotNull:result message:[error description]];
+
+    return [result result];
 }
 
 // PORT: -fetchRemoteChanges:, as the tests ask it; nil with the error's
@@ -228,8 +238,25 @@ var OISZooModel = function(/* CPArray */ extraAnimalAttributes)
     [_context mergeChangesFromContextDidSaveNotification:changes];
     [self assert:@"Zed" equals:[zebra valueForKey:@"name"] message:@"merged: the object shows the service's change"];
 
-    // LATER: persistent history - one transaction by ODataRemoteChangesAuthor,
-    // its three changes, the update's updatedProperties, nothing after its token.
+    var history = [self historyAfter:nil];
+
+    [self assert:1 equals:[history count]];
+
+    var transaction = [history firstObject],
+        changes = [transaction changes];
+
+    [self assert:ODataRemoteChangesAuthor equals:[transaction author]];
+    [self assert:3 equals:[changes count]];
+
+    for (var i = 0; i < changes.length; i++)
+    {
+        if ([changes[i] changeType] !== CPPersistentHistoryChangeTypeUpdate)
+            continue;
+
+        [self assert:[@"name"] equals:[[[changes[i] updatedProperties] allObjects] valueForKey:@"name"]];
+    }
+
+    [self assert:0 equals:[[self historyAfter:[transaction token]] count] message:@"nothing after the last transaction"];
 }
 
 - (void)testChangesAreReadFromTheDeltaLink
@@ -257,10 +284,126 @@ var OISZooModel = function(/* CPArray */ extraAnimalAttributes)
     [self assertTrue:[[_transport hits] containsObject:@"delta-animals-2.json"] message:@"the next delta link is followed"];
 }
 
-// LATER: persistent history - CPPersistentHistoryChangeRequest, its
-// transactions, changes and tokens are not in the port's master yet.
-- (void)later_testSavesAreTransactions
+- (void)testSavesAreTransactions
 {
+    [self openWithOptions:nil];
+    [_context setTransactionAuthor:@"tester"];
+
+    var zebra = [self animalNamed:@"Zebra"],
+        // zebra-rehome.json is the PATCH this save sends.
+        rehomed = [[zebra valueForKey:@"home"] mutableCopy];
+
+    [rehomed setObject:@"Savanna North" forKey:@"Zone"];
+    [rehomed setObject:[CPDecimalNumber decimalNumberWithString:@"1250"] forKey:@"Area"];
+    [zebra setValue:rehomed forKey:@"home"];
+    [zebra setValue:[@"Stripes", @"Zed"] forKey:@"nicknames"];
+
+    var answer = @"nothing";
+
+    [_context saveWithCompletionHandler:function(error)
+    {
+        answer = error;
+    }];
+    [_transport deliver];
+    [self assertNull:answer message:[answer description]];
+    [self assertTrue:[[_transport hits] containsObject:@"zebra-rehome.json"]];
+
+    var history = [self historyAfter:nil];
+
+    [self assert:1 equals:[history count]];
+
+    var transaction = [history firstObject];
+
+    [self assert:@"tester" equals:[transaction author]];
+    [self assert:1 equals:[[transaction changes] count]];
+
+    var change = [[transaction changes] firstObject];
+
+    [self assert:CPPersistentHistoryChangeTypeUpdate equals:[change changeType]];
+    [self assert:[zebra objectID] equals:[change changedObjectID]];
+    [self assert:[@"home", @"nicknames"] equals:[[[[change updatedProperties] allObjects] valueForKey:@"name"] sortedArrayUsingSelector:@selector(compare:)]];
+    [self assert:[zebra objectID] equals:[[[[transaction objectIDNotification] userInfo] objectForKey:CPUpdatedObjectIDsKey] anyObject]];
+
+    // FreeCoreData's coordinator makes tokens of its own from the store's
+    // history (Apple's gives none for a store of this kind).
+    var current = [[_context persistentStoreCoordinator] currentPersistentHistoryTokenFromStores:nil],
+        error = nil;
+
+    [self assertNotNull:current];
+    [self assert:0 equals:[[self historyAfter:current] count] message:@"the coordinator's token stands at the last transaction"];
+
+    var count = [CPPersistentHistoryChangeRequest fetchHistoryAfterDate:[CPDate distantPast]];
+
+    [count setResultType:CPPersistentHistoryResultTypeCount];
+
+    var counted = [_context executeRequest:count error:@ref(error)];
+
+    [self assert:1 equals:[counted result] message:[error description]];
+
+    var purged = [_context executeRequest:[CPPersistentHistoryChangeRequest deleteHistoryBeforeDate:[CPDate distantFuture]] error:@ref(error)];
+
+    [self assertNotNull:purged message:[error description]];
+    [self assert:0 equals:[[self historyAfter:nil] count] message:@"deleted"];
+}
+
+// PORT: no test of ODataKit's: the other result types, a token of another
+// store's history, and a store that keeps no history.
+- (void)testHistoryIsAnsweredAsItIsAskedFor
+{
+    [self openWithOptions:@{ ODataIncrementalStoreTrackedEntitiesOption: [@"Animal"] }];
+    [self animalNamed:@"Zebra"];
+    [self remoteChanges];
+    [_transport setState:@"changed"];
+    [self remoteChanges];
+
+    var error = nil,
+        ask = function(type)
+        {
+            var request = [CPPersistentHistoryChangeRequest fetchHistoryAfterToken:nil];
+
+            [request setResultType:type];
+
+            return [[_context executeRequest:request error:@ref(error)] result];
+        };
+
+    [self assert:YES equals:ask(CPPersistentHistoryResultTypeStatusOnly)];
+    [self assert:1 equals:ask(CPPersistentHistoryResultTypeCount)];
+    [self assert:3 equals:[ask(CPPersistentHistoryResultTypeObjectIDs) count]];
+    [self assert:3 equals:[ask(CPPersistentHistoryResultTypeChangesOnly) count]];
+    [self assertTrue:[[ask(CPPersistentHistoryResultTypeChangesOnly) firstObject] isKindOfClass:[CPPersistentHistoryChange class]]];
+
+    var bare = [ask(CPPersistentHistoryResultTypeTransactionsOnly) firstObject];
+
+    [self assertNull:[bare changes] message:@"without its changes"];
+    [self assert:1 equals:[bare transactionNumber]];
+    [self assert:[_store identifier] equals:[bare storeID]];
+
+    var whole = [ask(CPPersistentHistoryResultTypeTransactionsAndChanges) firstObject];
+
+    [self assert:whole equals:[[[whole changes] firstObject] transaction]];
+    [self assert:0 equals:[[[_context executeRequest:[CPPersistentHistoryChangeRequest fetchHistoryAfterTransaction:whole] error:@ref(error)] result] count]];
+
+    // A token from an earlier store stands before everything this one has
+    // recorded.
+    var earlier = [[[ODataHistoryLog alloc] initWithStoreID:[_store identifier]] currentToken];
+
+    [self assert:1 equals:[[self historyAfter:earlier] count]];
+    [self assertFalse:[earlier isEqual:[whole token]]];
+
+    // The anchor's own transaction survives a purge before it.
+    [_context executeRequest:[CPPersistentHistoryChangeRequest deleteHistoryBeforeToken:[whole token]] error:@ref(error)];
+    [self assert:1 equals:[[self historyAfter:nil] count]];
+}
+
+- (void)testAStoreWithoutHistoryRefusesTheRequest
+{
+    [self openWithOptions:@{ CPPersistentHistoryTrackingKey: NO }];
+
+    var error = nil;
+
+    [self assertNull:[_context executeRequest:[CPPersistentHistoryChangeRequest fetchHistoryAfterToken:nil] error:@ref(error)]];
+    [self assert:ODataIncrementalStoreErrorUnsupportedRequest equals:[error code]];
+    [self assertNull:[[_context persistentStoreCoordinator] currentPersistentHistoryTokenFromStores:nil]];
 }
 
 @end

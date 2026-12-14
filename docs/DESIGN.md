@@ -43,6 +43,20 @@ object is for, and what is not here yet.
   file of its stream directory; a page has no files, so the store keeps
   the bytes for as long as it is open and their media ETag is current, and
   `ODataStreamTransfer` gives `data` where ODataKit's gives `fileURL`.
+- **A batch request is prepared by its sender.** A context hands a
+  `CPBatchUpdateRequest` or a `CPBatchDeleteRequest` straight to
+  `-executeRequest:withContext:error:`, to be answered at once, and has
+  no asynchronous way round as a fetch and a save have. So the
+  application asks the store first, `[store prepareRequest:batch
+  withContext:context completionHandler:]`, and executes the same request
+  through the context in the handler: the PATCH or DELETE is sent when the
+  request is prepared, and its result is kept for the request, once. One
+  executed without that is refused. A history request needs no service
+  and is answered at once.
+- **The history is the store's, in memory.** With
+  `CPPersistentHistoryTrackingKey` each save, batch update, batch delete
+  and read of the service's changes is a transaction (`ODataHistory.j`);
+  it lasts as long as the store, as ODataKit's does.
 - **What a key path goes through is read first.** Grouping, aggregating
   and computing here (where the service has no `$apply` or `$compute`)
   read each row's `category.name` from the rows the store keeps;
@@ -64,7 +78,8 @@ object is for, and what is not here yet.
 
 | Object | Role | Knows / decides / does | Works with |
 |---|---|---|---|
-| `ODataIncrementalStore` | coordinator | Knows the rows, members, ETags, edit links and streams it has read, what the service does not serve of each object, and each tracked set's rows and delta link. Decides the order of a save's requests, what a failure means (a 412 or 404 is a save conflict), what the service's Capabilities let it send and what is then done here (sorting, paging, counting, grouping, computing), and what a save may not send (`Validation.*`). Prepares fetches, rows, relationships and saves, then answers Core Data from what it read; posts the service's `Core.Messages` as a notification; reads what changed at the service. | client, mapper, query builder, schema, `ODataAggregation` |
+| `ODataIncrementalStore` | coordinator | Knows the rows, members, ETags, edit links and streams it has read, what the service does not serve of each object, and each tracked set's rows and delta link. Decides the order of a save's requests, whether a batch update or delete is one request (`$filter(@f)/$each`) or one for each object, what a failure means (a 412 or 404 is a save conflict), what the service's Capabilities let it send and what is then done here (sorting, paging, counting, grouping, computing), and what a save may not send (`Validation.*`). Prepares fetches, rows, relationships and saves, then answers Core Data from what it read; posts the service's `Core.Messages` as a notification; reads what changed at the service. | client, mapper, query builder, schema, `ODataAggregation` |
+| `ODataHistoryLog` | structurer | Knows the store's transactions, in order, and the number of the last. Makes a transaction of the changes it is given (`ODataHistoryTransaction`, its `ODataHistoryChange`s and `ODataHistoryToken`: information holders). Decides which transactions a history request's anchor selects, answers them as the request's result type asks, and forgets those a purge names. | store, the port's history request |
 | `ODataStreamTransfer` | service provider | One download, upload or removal of an object's stream, or a new media entity made by its stream; tells its target when it is done, with the bytes, the content type, the media ETag or the error. | store |
 | `ODataClient` | service provider | Sends a request with the configuration's headers and reports the response or the error to a target. Decides what is sent again: without `$expand` casts after a 400 or 501, a repeatable request that got no answer, and with refreshed credentials after a 401. Sends requests as one change set of a `$batch`, multipart or JSON, and reports a response a request, or the error of the one that failed. Makes a JSON request with its ETag. | configuration, transport, `ODataExchange`, `ODataBatchPart` |
 | `ODataBatchPart` | information holder | One HTTP message of a batch: a request or a response, its headers, body and Content-ID. `ODataBatch.j`'s functions write and read the bodies. | client |
@@ -98,9 +113,8 @@ kept as `later_test…`.
   no value, where ODataKit's calls the function. `ODataClassWriter`
   (classes for a model's entities, with their operations as methods), and
   `+[ODataModelBuilder writeModel:toPackage:]`: a page has no files.
-- In the store: batch updates and deletes and persistent history
-  (`ODataHistoryTest.j` keeps what asks for them), tracing (OTelKit's
-  spans, here and in the client), and keys the client gives. Of the
+- In the store: tracing (OTelKit's spans, here and in the client) and
+  keys the client gives. Of the
   `Validation` vocabulary the store checks `MultipleOf` and `Constraint`
   before it sends; the rest (`Minimum`, `Pattern`…) is the generated
   model's validation in ODataKit.
@@ -132,6 +146,11 @@ kept as `later_test…`.
   `-remove:` are not here. An upload is `-uploadData:contentType:target:
   action:` (a string, a `Uint8Array`, an `ArrayBuffer` or a `Blob`), and
   `-removeWithTarget:action:` is the port's.
+- The history classes subclass FreeCoreData's concrete ones and answer
+  every getter themselves, as ODataKit's do; a history request's anchors
+  are read by the port's public accessors, where ODataKit reads each
+  platform's private ones. A batch update's `propertiesToUpdate` is keyed
+  by names (a `CPDictionary`'s keys are strings).
 - `ODataIncrementalStoreStreamDirectoryOption` is kept for its name and
   does nothing.
 - The store's tests of capabilities, messages, grouping, computing,
@@ -172,7 +191,11 @@ around, and the mark goes with the fix:
   the runtime is the `@objj/runtime` package's own copy of those files.
 - No `CPURLCredential` (`ODataConfiguration.j` has one: a user and a
   password), and no `CPURLComponents`: a URL's query is changed by hand.
-- `-[CPURL path]` keeps the percent escapes `NSURL`'s resolves.
+- `-[CPURL path]` keeps the percent escapes `NSURL`'s resolves, and takes
+  an `@` in the path for the end of a user's name:
+  `…/Products/$filter(@f)/$each` has the path `/$each`. The text of the
+  URL is right, and is what is sent; the tests' transport reads the path
+  from it.
 - The predicate parser: a key path of a variable (`$s.city`) or of a
   subquery (`SUBQUERY(…).@count`) is a key path expression whose operand
   is the variable or the subquery, where Cocoa's is a `valueForKeyPath:`

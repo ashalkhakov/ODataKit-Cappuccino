@@ -58,10 +58,14 @@ var OISUnescape = function(/* CPString */ s)
 };
 
 // CAPPUCCINO: -[CPURL path] keeps the percent escapes NSURL's -path
-// resolves.
+// resolves; and it takes an @ in the path for the end of a user's name, so
+// that .../Products/$filter(@f)/$each has the path /$each. The path is
+// read from the URL's text.
 var OISURLPath = function(/* CPURL */ url)
 {
-    var path = [[url absoluteURL] path] || @"";
+    var text = [[url absoluteURL] absoluteString] || @"",
+        parts = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\/?#]*([^?#]*)/.exec(text),
+        path = parts ? parts[1] : ([[url absoluteURL] path] || @"");
 
     try
     {
