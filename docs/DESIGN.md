@@ -206,11 +206,17 @@ kept as `later_test…`.
   not written to a package.
 - `ODataSignIn` signs in by the authorization code flow with PKCE, not by
   the device flow: `-signIn:showCode:page:completePage:` is not here, and
-  `-finishWithURL:`, `-redirectURL` and `-openPage:` are the port's. Its
-  `-accessTokenForAuthorization:refresh:` answers with the token it has
-  and refreshes it meanwhile, where ODataKit's waits for the fresh one; a
-  refresh token the provider refuses is told to the delegate as a
-  failure. Its SHA-256 (for the PKCE challenge) is written out, the
+  `-finishWithURL:`, `-redirectURL`, `-scope` and `-openPage:` are the
+  port's. It asks for `openid profile` unless `-scope` says otherwise,
+  where ODataKit always asks for `offline_access` too: an offline refresh
+  token outlives signing out, and Keycloak refuses one to a user without
+  its role. Its `-accessTokenForAuthorization:refresh:` answers with the
+  token it has and refreshes it meanwhile, where ODataKit's waits for the
+  fresh one; asked after a refusal, it answers with the token it keeps
+  when that is good and another than the one it last gave (refreshed
+  meanwhile: the configuration still had the one before), so the request
+  is sent again at once. A refresh token the provider refuses is told to
+  the delegate as a failure. Its SHA-256 (for the PKCE challenge) is written out, the
   browser's being asynchronous. What it asks the identity provider is
   asked without the headers `CPURLRequest` gives every request
   (`If-Modified-Since`, `X-Requested-With`, `Cache-Control`): the provider
