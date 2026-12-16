@@ -2820,6 +2820,28 @@ function OISSetKeyPath(row, keyPath, value)
    posted before it names it by the key the service gave. */
 - (void)_prepareSave:(CPSaveChangesRequest)save context:(CPManagedObjectContext)context then:(Function)handler
 {
+    [self _sendSave:save context:context then:function(error)
+    {
+        /* The links the inserts set aside to follow this save's POSTs go
+           with it: saved again, its objects' links are set aside anew.
+           (ODataKit keeps those of objects POSTed as their IDs were
+           obtained, which are on the service; here a save's POSTs are the
+           save's, and one a failed save posted is written whole again.) */
+        if (error != nil)
+        {
+            var inserted = [[save insertedObjects] allObjects] || [];
+
+            for (var index = 0; index < inserted.length; index++)
+                [_deferred removeObjectForKey:[inserted[index] objectID]];
+        }
+
+        handler(error);
+    }];
+}
+
+/* Port only: ODataKit's -sendSave:error:. */
+- (void)_sendSave:(CPSaveChangesRequest)save context:(CPManagedObjectContext)context then:(Function)handler
+{
     var inserted = [[save insertedObjects] allObjects] || [],
         updated = [[save updatedObjects] allObjects] || [],
         deleted = [[save deletedObjects] allObjects] || [],
@@ -2844,9 +2866,11 @@ function OISSetKeyPath(row, keyPath, value)
             return handler(violation);
     }
 
-    for (index = 0; index < updated.length; index++)
-        if (![self checkCapabilitiesOf:updated[index] change:@"Update" error:@ref(error)])
-            return handler(error);
+    /* UpdateRestrictions are heeded below, for an object with something to
+       send: one changed only as the inverse of a relationship written from
+       its other side (a Language whose texts grew) sends nothing, and its
+       set may well be read only. */
+    var updatedByTheContext = updated.length;
 
     for (index = 0; index < deleted.length; index++)
         if (![self checkCapabilitiesOf:deleted[index] change:@"Delete" error:@ref(error)])
@@ -2893,6 +2917,8 @@ function OISSetKeyPath(row, keyPath, value)
 
         if ([[write deferred] count])
             [_deferred setObject:[[write deferred] copy] forKey:temporaryID];
+        else
+            [_deferred removeObjectForKey:temporaryID];
 
         operations.push([self _postOf:write object:object]);
     }
@@ -2908,6 +2934,11 @@ function OISSetKeyPath(row, keyPath, value)
     for (index = 0; index < updated.length; index++)
     {
         var write = [self writeForObject:updated[index] mode:OISWriteUpdate posted:posted];
+
+        /* Not what a failed save posted: that is still its insert. */
+        if (index < updatedByTheContext && ([write hasBody] || [[write references] count]) &&
+            ![self checkCapabilitiesOf:updated[index] change:@"Update" error:@ref(error)])
+            return handler(error);
 
         if ([[write references] count])
             referenced.push(updated[index]);

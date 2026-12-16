@@ -103,8 +103,9 @@ var OISShopModel = function()
 };
 
 // The shop's $metadata: `version` is its Edmx Version, `apply` what the
-// Products set's Aggregation.ApplySupported is ("" for none).
-var OISShopCSDL = function(/* CPString */ version, /* CPString */ apply)
+// Products set's Aggregation.ApplySupported is ("" for none), `categories`
+// what else the Categories set is annotated with (none when omitted).
+var OISShopCSDL = function(/* CPString */ version, /* CPString */ apply, /* CPString */ categories)
 {
     return @"<?xml version=\"1.0\"?>" +
     @"<edmx:Edmx xmlns:edmx=\"http://docs.oasis-open.org/odata/ns/edmx\" Version=\"" + version + @"\">" +
@@ -124,7 +125,8 @@ var OISShopCSDL = function(/* CPString */ version, /* CPString */ apply)
     @"<Property Name=\"ID\" Type=\"Edm.Int32\" Nullable=\"false\"/><Property Name=\"Amount\" Type=\"Edm.Double\"/>" +
     @"<Property Name=\"Note\" Type=\"Edm.String\"/></EntityType>" +
     @"<EntityContainer Name=\"Container\">" +
-    @"<EntitySet Name=\"Categories\" EntityType=\"Self.Category\"><NavigationPropertyBinding Path=\"Products\" Target=\"Products\"/></EntitySet>" +
+    @"<EntitySet Name=\"Categories\" EntityType=\"Self.Category\"><NavigationPropertyBinding Path=\"Products\" Target=\"Products\"/>" +
+    (categories || @"") + @"</EntitySet>" +
     @"<EntitySet Name=\"Products\" EntityType=\"Self.Product\"><NavigationPropertyBinding Path=\"Category\" Target=\"Categories\"/>" + apply +
     @"<Annotation Term=\"Capabilities.UpdateRestrictions\"><Record><PropertyValue Property=\"FilterSegmentSupported\" Bool=\"true\"/></Record></Annotation>" +
     @"<Annotation Term=\"Capabilities.DeleteRestrictions\"><Record><PropertyValue Property=\"FilterSegmentSupported\" Bool=\"true\"/></Record></Annotation>" +
@@ -146,6 +148,68 @@ var OISShopCSDL = function(/* CPString */ version, /* CPString */ apply)
     @"</EntitySet>" +
     @"</EntityContainer>" +
     @"</Schema></edmx:DataServices></edmx:Edmx>";
+};
+
+// Contacts and their addresses (a contact ships to one of its own: a
+// cycle), and customers, whose set the service does not update: new
+// objects that refer to each other (ODataKit's OISCyclesModel, its cards
+// left out).
+var OISCyclesModel = function()
+{
+    var contact = OISShopEntity(@"Contact"),
+        address = OISShopEntity(@"Address"),
+        customer = OISShopEntity(@"Customer");
+
+    var relationship = function(/* CPString */ name, /* CPEntityDescription */ destination, /* int */ maxCount)
+    {
+        var r = [[CPRelationshipDescription alloc] init];
+
+        [r setName:name];
+        [r setDestinationEntity:destination];
+        [r setMinCount:0];
+        [r setMaxCount:maxCount];
+        [r setOptional:YES];
+
+        return r;
+    };
+
+    var addresses = relationship(@"addresses", address, 0),
+        contactOf = relationship(@"contact", contact, 1),
+        shipping = relationship(@"shippingAddress", address, 1);
+
+    [addresses setInverseRelationship:contactOf];
+    [contactOf setInverseRelationship:addresses];
+    [contact setProperties:[OISShopAttribute(@"id", CPInteger32AttributeType), addresses, shipping]];
+    [address setProperties:[OISShopAttribute(@"id", CPInteger32AttributeType), contactOf]];
+    [address setUserInfo:@{ @"OData.entitySet": @"Addresses" }];
+    [customer setProperties:[OISShopAttribute(@"id", CPInteger32AttributeType), OISShopAttribute(@"name", CPStringAttributeType)]];
+
+    var model = [[CPManagedObjectModel alloc] init];
+
+    [model setEntities:[contact, address, customer]];
+
+    return model;
+};
+
+var OISCyclesCSDL = function()
+{
+    return @"<?xml version=\"1.0\"?>" +
+    @"<edmx:Edmx xmlns:edmx=\"http://docs.oasis-open.org/odata/ns/edmx\" Version=\"4.01\">" +
+    @"<edmx:DataServices><Schema xmlns=\"http://docs.oasis-open.org/odata/ns/edm\" Namespace=\"Shop\" Alias=\"Self\">" +
+    @"<EntityType Name=\"Contact\"><Key><PropertyRef Name=\"ID\"/></Key><Property Name=\"ID\" Type=\"Edm.Int32\" Nullable=\"false\"/>" +
+    @"<NavigationProperty Name=\"Addresses\" Type=\"Collection(Self.Address)\" Partner=\"Contact\"/>" +
+    @"<NavigationProperty Name=\"ShippingAddress\" Type=\"Self.Address\"/></EntityType>" +
+    @"<EntityType Name=\"Address\"><Key><PropertyRef Name=\"ID\"/></Key><Property Name=\"ID\" Type=\"Edm.Int32\" Nullable=\"false\"/>" +
+    @"<NavigationProperty Name=\"Contact\" Type=\"Self.Contact\" Partner=\"Addresses\"/></EntityType>" +
+    @"<EntityType Name=\"Customer\"><Key><PropertyRef Name=\"ID\"/></Key><Property Name=\"ID\" Type=\"Edm.Int32\" Nullable=\"false\"/>" +
+    @"<Property Name=\"Name\" Type=\"Edm.String\"/></EntityType>" +
+    @"<EntityContainer Name=\"Container\">" +
+    @"<EntitySet Name=\"Contacts\" EntityType=\"Self.Contact\"><NavigationPropertyBinding Path=\"Addresses\" Target=\"Addresses\"/>" +
+    @"<NavigationPropertyBinding Path=\"ShippingAddress\" Target=\"Addresses\"/></EntitySet>" +
+    @"<EntitySet Name=\"Addresses\" EntityType=\"Self.Address\"><NavigationPropertyBinding Path=\"Contact\" Target=\"Contacts\"/></EntitySet>" +
+    @"<EntitySet Name=\"Customers\" EntityType=\"Self.Customer\">" +
+    @"<Annotation Term=\"Capabilities.UpdateRestrictions\"><Record><PropertyValue Property=\"Updatable\" Bool=\"false\"/></Record></Annotation>" +
+    @"</EntitySet></EntityContainer></Schema></edmx:DataServices></edmx:Edmx>";
 };
 
 var OISShopApplyAll = @"<Annotation Term=\"Aggregation.ApplySupported\"><Record/></Annotation>",
@@ -171,13 +235,23 @@ var OISShopContext = @"https://shop.test/odata/$metadata#";
 
 - (void)openVersion:(CPString)version apply:(CPString)apply
 {
+    [self openVersion:version apply:apply categories:nil];
+}
+
+- (void)openVersion:(CPString)version apply:(CPString)apply categories:(CPString)categories
+{
+    [self openModel:OISShopModel() CSDL:OISShopCSDL(version, apply, categories)];
+}
+
+- (void)openModel:(CPManagedObjectModel)model CSDL:(CPString)csdl
+{
     [ODataIncrementalStore registerStore];
 
     _transport = [[OISScriptedTransport alloc] initWithServiceRoot:OISShopRoot()];
     [_transport on:@"metadata" request:{ "method": "GET", "path": "$metadata" }
-          response:{ "status": 200, "headers": { "Content-Type": "application/xml" }, "bodyXML": OISShopCSDL(version, apply) }];
+          response:{ "status": 200, "headers": { "Content-Type": "application/xml" }, "bodyXML": csdl }];
 
-    var psc = [[CPPersistentStoreCoordinator alloc] initWithManagedObjectModel:OISShopModel()],
+    var psc = [[CPPersistentStoreCoordinator alloc] initWithManagedObjectModel:model],
         description = [CPPersistentStoreDescription persistentStoreDescriptionWithURL:OISShopRoot()],
         added = NO,
         error = nil;
@@ -437,6 +511,108 @@ var OISShopContext = @"https://shop.test/odata/$metadata#";
     [tea setValue:@"green tea" forKey:@"note"];
     [self save];
     [self assertHit:@"entry-patch"];
+}
+
+// A category the service does not update still takes new products: the
+// product's POST binds it, and the category, changed only as the inverse,
+// has nothing to send. Renamed, it is refused.
+- (void)testAnObjectChangedOnlyAsAnInverseIsNotUpdated
+{
+    [self openVersion:@"4.01" apply:OISShopApplyAll categories:
+        @"<Annotation Term=\"Capabilities.UpdateRestrictions\"><Record><PropertyValue Property=\"Updatable\" Bool=\"false\"/></Record></Annotation>"];
+    [self get:@"categories" path:@"Categories" query:{ "$select": "ID,Name" } body:{
+        "@odata.context": OISShopContext + "Categories", "value": [{ "ID": 1, "Name": "Beverages" }] }];
+
+    var beverages = [[self found:[CPFetchRequest fetchRequestWithEntityName:@"Category"]] firstObject],
+        tea = [CPEntityDescription insertNewObjectForEntityForName:@"Product" inManagedObjectContext:_context];
+
+    [tea setValue:@"Tea" forKey:@"name"];
+    [tea setValue:beverages forKey:@"category"];
+    [self assertTrue:[[_context updatedObjects] containsObject:beverages] message:@"changed as the inverse"];
+    [_transport on:@"tea-post" request:{ "method": "POST", "path": "Products", "body": { "Name": "Tea", "Category@odata.bind": "Categories(1)" } }
+          response:{ "status": 201, "body": { "@odata.context": OISShopContext + "Products/$entity", "ID": 9, "Name": "Tea" } }];
+    // Core Data reads the new product's category, which the row left out.
+    [self get:@"tea-category" path:@"Products(9)/Category" query:{ "$select": "ID,Name" }
+         body:{ "@odata.context": OISShopContext + "Categories/$entity", "ID": 1, "Name": "Beverages" }];
+
+    var before = [[_transport requests] count];
+
+    [self save];
+    [self assertHit:@"tea-post"];
+
+    var sent = [self methodsSince:before];
+
+    [self assert:@"POST https://shop.test/odata/Products" equals:sent[0]];
+    [self assertTrue:sent.join(" ").indexOf(@"Categories(1)") === -1 message:@"the category is not written: " + sent.join(" | ")];
+
+    [beverages setValue:@"Drinks" forKey:@"name"];
+    before = [[_transport requests] count];
+
+    var error = [self trySave];
+
+    [self assert:ODataIncrementalStoreErrorNotAllowedByService equals:[error code] message:[error description]];
+
+    // What Core Data reads may be asked; nothing is written.
+    var asked = [self methodsSince:before];
+
+    for (var i = 0; i < asked.length; i++)
+        [self assertTrue:[asked[i] hasPrefix:@"GET "] message:@"not written: " + asked[i]];
+
+    [_context rollback];
+}
+
+// A save refused once its new objects' links were set aside to follow
+// their POSTs (one change set): the links set aside go with it. Saved
+// again without the cycle, nothing is sent for a link no longer there.
+- (void)testARefusedSaveLeavesNoLinksToFollow
+{
+    [self openModel:OISCyclesModel() CSDL:OISCyclesCSDL()];
+
+    var buyer = [CPEntityDescription insertNewObjectForEntityForName:@"Customer" inManagedObjectContext:_context];
+
+    [buyer setValue:9 forKey:@"id"];
+    [buyer setValue:@"Ann" forKey:@"name"];
+    [_transport on:@"ann-post" request:{ "method": "POST", "path": "Customers", "body": { "ID": 9, "Name": "Ann" } }
+          response:{ "status": 201, "body": { "@odata.context": OISShopContext + "Customers/$entity", "ID": 9, "Name": "Ann" } }];
+    [self save];
+
+    // A contact shipping to its own new address (a link that follows the
+    // POSTs), saved with a rename the service does not take: refused.
+    var person = [CPEntityDescription insertNewObjectForEntityForName:@"Contact" inManagedObjectContext:_context],
+        home = [CPEntityDescription insertNewObjectForEntityForName:@"Address" inManagedObjectContext:_context];
+
+    [person setValue:1 forKey:@"id"];
+    [home setValue:1 forKey:@"id"];
+    [home setValue:person forKey:@"contact"];
+    [person setValue:home forKey:@"shippingAddress"];
+    [buyer setValue:@"Anne" forKey:@"name"];
+
+    var before = [[_transport requests] count],
+        error = [self trySave];
+
+    [self assert:ODataIncrementalStoreErrorNotAllowedByService equals:[error code] message:[error description]];
+
+    // What Core Data reads may be asked; nothing is written.
+    var asked = [self methodsSince:before];
+
+    for (var i = 0; i < asked.length; i++)
+        [self assertTrue:[asked[i] hasPrefix:@"GET "] message:@"not written: " + asked[i]];
+
+    // Again, the rename dropped and no cycle: the two POSTs only.
+    [_context refreshObject:buyer mergeChanges:NO];
+    [person setValue:nil forKey:@"shippingAddress"];
+    [_transport on:@"contact-post" request:{ "method": "POST", "path": "Contacts", "body": { "ID": 1 } }
+          response:{ "status": 201, "body": { "@odata.context": OISShopContext + "Contacts/$entity", "ID": 1 } }];
+    [_transport on:@"address-post" request:{ "method": "POST", "path": "Addresses", "body": { "ID": 1, "Contact@odata.bind": "Contacts(1)" } }
+          response:{ "status": 201, "body": { "@odata.context": OISShopContext + "Addresses/$entity", "ID": 1 } }];
+    before = [[_transport requests] count];
+    [self save];
+
+    var sent = [self methodsSince:before];
+
+    [self assertHit:@"contact-post"];
+    [self assertHit:@"address-post"];
+    [self assertTrue:sent.join(" ").indexOf(@"$ref") === -1 message:@"no link set aside by the refused save: " + sent.join(" | ")];
 }
 
 /* --- grouping and aggregating ----------------------------------------- */
