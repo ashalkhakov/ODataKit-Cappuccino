@@ -20,6 +20,15 @@ it through the service (`seed.js`: four categories, ten products; the store
 is empty again at every start), and starts `serve.js`. `PORT` and
 `SERVICE_PORT` move them from 8660 and 8661.
 
+## Signing in
+
+The page asks the service's `$metadata` how to sign in, and signs in when
+it is told to (`ODataSignIn`): to OpenID Connect, by the identity
+provider's page and back. `oidc/README.md` runs Keycloak with a realm for
+it, and the service with `OIDC_ISSUER` set; the provider's client is
+`CTSignInClientID` in `Info.plist`. A service that asks for no one is
+used at once, as before.
+
 ## One origin
 
 A page may ask only the origin it came from, unless the service answers

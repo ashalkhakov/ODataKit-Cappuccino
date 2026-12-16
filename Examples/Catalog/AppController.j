@@ -34,6 +34,7 @@
     @outlet CPButton      removeProductButton;
     @outlet CPButton      saveButton;
 
+    ODataSignIn            _signIn;
     CPManagedObjectContext _context;
     CPArray                _categories;
     CPArray                _products;
@@ -66,7 +67,59 @@
     return [CPURL URLWithString:new URL(root, window.location.href).href];
 }
 
+/* The service says in its $metadata whether it wants someone signed in,
+   and how (ODataSignIn): asked first, and signed in when it does, the page
+   sent to the identity provider and come back with a code. Then the
+   store. The provider's client is Info.plist's CTSignInClientID. */
 - (void)applicationDidFinishLaunching:(CPNotification)aNotification
+{
+    _signIn = [[ODataSignIn alloc] initWithServiceRoot:[self serviceRoot]
+                                               secrets:[[ODataSecretStore alloc] initWithServiceName:@"Catalog"]];
+    [_signIn setClientID:[[CPBundle mainBundle] objectForInfoDictionaryKey:@"CTSignInClientID"]];
+    [_signIn setDelegate:self];
+    [self validate];
+
+    /* Back from the provider: the code taken out of the address, so a
+       reload does not hand it over again. */
+    if ([_signIn finishWithURL:[CPURL URLWithString:window.location.href]])
+    {
+        window.history.replaceState(null, "", window.location.pathname);
+        [self setStatus:@"Signing in…"];
+        return;
+    }
+
+    [self setStatus:@"Asking " + [[self serviceRoot] absoluteString] + @" how to sign in…"];
+    [_signIn learn];
+}
+
+- (void)signInDidLearn:(ODataSignIn)aSignIn
+{
+    if ([aSignIn isSignedIn])
+        [self openStore];
+    else
+    {
+        [self setStatus:@"Signing in…"];
+        [aSignIn begin];
+    }
+}
+
+- (void)signInDidFinish:(ODataSignIn)aSignIn
+{
+    [self openStore];
+}
+
+- (void)signIn:(ODataSignIn)aSignIn didFail:(CPError)error
+{
+    [self setStatus:@"Not signed in: " + [error localizedDescription]];
+}
+
+/* Who is signed in, for the status line. */
+- (CPString)signedInAs
+{
+    return [_signIn userName] ? @", as " + [_signIn userName] : @"";
+}
+
+- (void)openStore
 {
     var modelURL = [CPURL URLWithString:[[CPBundle mainBundle] pathForResource:@"Catalog.momd"]],
         model = [[CPManagedObjectModel alloc] initWithContentsOfURL:modelURL],
@@ -75,8 +128,8 @@
 
     [ODataIncrementalStore registerStore];
     [description setType:[ODataIncrementalStore storeType]];
+    [description setOption:_signIn forKey:ODataIncrementalStoreCredentialProviderOption];
 
-    [self validate];
     [self setStatus:@"Asking " + [[self serviceRoot] absoluteString] + @"…"];
 
     /* The store reads the service's $metadata first: the handler is where
@@ -94,7 +147,7 @@
 
         [[CPNotificationCenter defaultCenter] addObserver:self selector:@selector(objectsDidChange:) name:CPManagedObjectContextObjectsDidChangeNotification object:_context];
 
-        [self setStatus:@"Catalog at " + [[self serviceRoot] absoluteString]];
+        [self setStatus:@"Catalog at " + [[self serviceRoot] absoluteString] + [self signedInAs]];
         [self reloadCategories];
     }];
 }
@@ -353,7 +406,7 @@
     for (var index = 0; index < objects.length; index++)
         [_context refreshObject:objects[index] mergeChanges:NO];
 
-    [self setStatus:@"Catalog at " + [[self serviceRoot] absoluteString]];
+    [self setStatus:@"Catalog at " + [[self serviceRoot] absoluteString] + [self signedInAs]];
     [self reloadCategories];
 }
 

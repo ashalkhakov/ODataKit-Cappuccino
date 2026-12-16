@@ -211,7 +211,10 @@ kept as `later_test…`.
   and refreshes it meanwhile, where ODataKit's waits for the fresh one; a
   refresh token the provider refuses is told to the delegate as a
   failure. Its SHA-256 (for the PKCE challenge) is written out, the
-  browser's being asynchronous. Its delegate is told at once, there being
+  browser's being asynchronous. What it asks the identity provider is
+  asked without the headers `CPURLRequest` gives every request
+  (`If-Modified-Since`, `X-Requested-With`, `Cache-Control`): the provider
+  is on another origin, and its CORS does not allow them. Its delegate is told at once, there being
   one thread. Its tests are ODataKit's `ODataSignInTests`, with the device
   flow's turned into the authorization code flow's, and the sync signed
   in with the tokens turned into a configuration's request.

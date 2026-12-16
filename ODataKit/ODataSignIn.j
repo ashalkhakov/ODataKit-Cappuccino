@@ -486,9 +486,25 @@ ODataSignInChallengeOfVerifier = function(/* CPString */ verifier)
     [exchange context]([exchange data], [response respondsToSelector:@selector(statusCode)] ? response : nil, [exchange error]);
 }
 
-- (CPURLRequest)post:(CPURL)url form:(CPDictionary)form
+// PORT: a request without the headers CPURLRequest gives every request
+// (If-Modified-Since, X-Requested-With, Cache-Control). The identity
+// provider is on another origin, and a browser asks it first whether a
+// request with headers like those may be sent (CORS), which a provider
+// does not allow (Keycloak does not): the request is never sent.
+- (CPURLRequest)requestWithURL:(CPURL)url
 {
     var r = [CPURLRequest requestWithURL:url];
+
+    [r setValue:nil forHTTPHeaderField:@"If-Modified-Since"];
+    [r setValue:nil forHTTPHeaderField:@"X-Requested-With"];
+    [r setValue:nil forHTTPHeaderField:@"Cache-Control"];
+
+    return r;
+}
+
+- (CPURLRequest)post:(CPURL)url form:(CPDictionary)form
+{
+    var r = [self requestWithURL:url];
 
     [r setHTTPMethod:@"POST"];
     [r setValue:@"application/x-www-form-urlencoded" forHTTPHeaderField:@"Content-Type"];
@@ -538,7 +554,7 @@ var ODSSignInString = function(value)
 // What the service asks for, from its $metadata; the delegate told.
 - (void)learn
 {
-    var r = [CPURLRequest requestWithURL:[CPURL URLWithString:@"$metadata" relativeToURL:_serviceRoot]];
+    var r = [self requestWithURL:[CPURL URLWithString:@"$metadata" relativeToURL:_serviceRoot]];
 
     [r setValue:@"application/xml" forHTTPHeaderField:@"Accept"];
     [self send:r done:function(data, response, error)
@@ -647,7 +663,7 @@ var ODSSignInString = function(value)
         return;
     }
 
-    [self send:[CPURLRequest requestWithURL:discovery] done:function(data, response, error)
+    [self send:[self requestWithURL:discovery] done:function(data, response, error)
     {
         var d = ODSSignInJSON(data) || {};
 

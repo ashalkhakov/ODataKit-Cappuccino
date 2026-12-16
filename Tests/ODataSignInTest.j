@@ -103,6 +103,7 @@ var OSTFormValue = function(/* CPString */ form, /* CPString */ name)
     CPString _challenge @accessors(property=challenge);
     CPURL    _opened    @accessors(property=opened);
     CPArray  _asked     @accessors(property=asked);
+    CPArray  _requests  @accessors(property=requests);
 }
 
 - (id)initWithServiceRoot:(CPURL)serviceRoot secrets:(id)secrets
@@ -128,6 +129,11 @@ var OSTFormValue = function(/* CPString */ form, /* CPString */ name)
         _asked = [];
 
     _asked.push(url);
+
+    if (!_requests)
+        _requests = [];
+
+    _requests.push(request);
 
     if ([url hasSuffix:@"$metadata"])
         body = _metadata;
@@ -316,6 +322,27 @@ var OSTFormValue = function(/* CPString */ form, /* CPString */ name)
     [self assertTrue:[configuration refreshCredentials]];
     [configuration signRequest:request];
     [self assert:@"Bearer " + OSTTokenFor(@"alice") equals:[request valueForHTTPHeaderField:@"Authorization"]];
+}
+
+// PORT: what is asked of the identity provider, on another origin, has
+// none of the headers CPURLRequest gives a request: a browser would ask
+// the provider first whether they may be sent (CORS), and Keycloak says no.
+- (void)testTheProviderIsAskedWithoutCappuccinosHeaders
+{
+    [self signInWithOpenID];
+
+    var signIn = [self signInThroughThePageWithSecrets:[[OSTMemorySecrets alloc] init]],
+        requests = [signIn requests];
+
+    [self assertTrue:[requests count] >= 1 message:@"the token asked for"];
+
+    for (var i = 0; i < [requests count]; i++)
+    {
+        var names = [[requests[i] allHTTPHeaderFields] allKeys];
+
+        for (var j = 0; j < names.length; j++)
+            [self assertTrue:[@"Accept", @"Content-Type"].indexOf(names[j]) >= 0 message:[[requests[i] URL] absoluteString] + @" has " + names[j]];
+    }
 }
 
 // PORT: a page whose address is not this sign-in's (no state, another
