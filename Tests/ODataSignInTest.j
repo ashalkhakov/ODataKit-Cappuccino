@@ -189,6 +189,17 @@ var OSTFormValue = function(/* CPString */ form, /* CPString */ name)
 
 @end
 
+// A provider whose answers the page may not read (CORS): no response.
+@implementation OSTSilentSignIn : ODataSignIn
+
+- (void)send:(CPURLRequest)request done:(Function)done
+{
+    done(nil, nil, [CPError errorWithDomain:@"ODataXHRTransportErrorDomain" code:0
+                                   userInfo:@{ CPLocalizedDescriptionKey: @"No answer from " + [[request URL] absoluteString] }]);
+}
+
+@end
+
 // Signing in as the service's $metadata says to: what it asks for; the
 // authorization code flow (PKCE and the state checked); the tokens kept,
 // refreshed, and a request signed in with them; and the system's secret
@@ -298,7 +309,7 @@ var OSTFormValue = function(/* CPString */ form, /* CPString */ name)
     [self assert:@"catalog" equals:OSTFormValue(query, @"client_id")];
     [self assert:@"https://app.test/catalog/" equals:OSTFormValue(query, @"redirect_uri")];
     [self assert:@"S256" equals:OSTFormValue(query, @"code_challenge_method")];
-    [self assert:@"openid profile offline_access" equals:OSTFormValue(query, @"scope")];
+    [self assert:@"openid profile" equals:OSTFormValue(query, @"scope") message:@"no offline token unless asked for"];
     [self assertTrue:[OSTFormValue(query, @"state") length] >= 43 message:@"a state of 32 random bytes"];
     [self assertFalse:_finished];
 
@@ -418,6 +429,64 @@ var OSTFormValue = function(/* CPString */ form, /* CPString */ name)
     // Refused by the service: a fresh one asked for, none given meanwhile.
     [self assertNull:[signIn accessTokenForAuthorization:nil refresh:YES]];
     [self assert:2 equals:[signIn refreshes]];
+}
+
+// PORT: a configuration keeps the token it was given; refreshed meanwhile,
+// the one it had is refused once it runs out, and the fresh one kept is
+// answered at once, without another refresh, so the request is sent again
+// with it (issue #7). Refused again, the fresh one is no answer: a refresh.
+- (void)testATokenRefreshedMeanwhileIsGivenWhenTheOldOneIsRefused
+{
+    [self signInWithOpenID];
+
+    var signIn = [self signInThroughThePageWithSecrets:[[OSTMemorySecrets alloc] init]],
+        configuration = [signIn configuration],
+        request = [CPURLRequest requestWithURL:[CPURL URLWithString:OSTServiceRoot + @"Ts"]];
+
+    [self assertTrue:[configuration refreshCredentials] message:@"asked for a first one"];
+    [signIn refresh];
+    [self assert:1 equals:[signIn refreshes]];
+
+    [self assertTrue:[configuration refreshCredentials] message:@"the old one refused: the fresh one, at once"];
+    [configuration signRequest:request];
+    [self assert:@"Bearer " + OSTTokenFor(@"alice") + @"-fresh" equals:[request valueForHTTPHeaderField:@"Authorization"]];
+    [self assert:1 equals:[signIn refreshes] message:@"no refresh for it"];
+
+    [self assertFalse:[configuration refreshCredentials] message:@"the fresh one refused: nothing to give yet"];
+    [self assert:2 equals:[signIn refreshes] message:@"a refresh asked for"];
+}
+
+// PORT: what the sign-in asks for is the app's to say (issue #8).
+- (void)testTheScopeIsTheApps
+{
+    [self signInWithOpenID];
+
+    var signIn = [self signIn];
+
+    [signIn setScope:@"openid profile offline_access"];
+    [signIn begin];
+    [self assert:@"openid profile offline_access" equals:OSTFormValue([[signIn opened] absoluteString].split("?")[1], @"scope")];
+}
+
+// PORT: a code exchange the page gets no answer to (Keycloak refuses
+// without CORS's header) says where to look.
+- (void)testAnExchangeWithoutAnAnswerSaysWhereToLook
+{
+    [self signInWithOpenID];
+
+    var secrets = [[OSTMemorySecrets alloc] init],
+        signIn = [self signInWithSecrets:secrets];
+
+    [signIn begin];
+
+    var state = OSTFormValue([[signIn opened] absoluteString].split("?")[1], @"state"),
+        back = [[OSTSilentSignIn alloc] initWithServiceRoot:[CPURL URLWithString:OSTServiceRoot] secrets:secrets];
+
+    [back setClientID:@"catalog"];
+    [back setDelegate:self];
+    [self assertTrue:[back finishWithURL:[CPURL URLWithString:@"https://app.test/catalog/?code=code-1&state=" + state]]];
+    [self assertTrue:[[_failed localizedDescription] rangeOfString:@"web origins"].location != CPNotFound message:[_failed localizedDescription]];
+    [self assertFalse:[back isSignedIn]];
 }
 
 // PORT: a refresh token the provider no longer takes ends the sign-in:

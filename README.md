@@ -57,6 +57,7 @@ var signIn = [[ODataSignIn alloc] initWithServiceRoot:serviceRoot
                                               secrets:[[ODataSecretStore alloc] initWithServiceName:@"Catalog"]];
 
 [signIn setClientID:@"catalog"];
+// [signIn setScope:@"openid profile offline_access"];   // for a provider that gives refresh tokens only so
 [signIn setDelegate:self];      // -signInDidFinish:, -signIn:didFail:
 
 // As the page loads: is it back from the provider?

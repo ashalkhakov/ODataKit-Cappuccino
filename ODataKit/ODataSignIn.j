@@ -337,6 +337,13 @@ ODataSignInChallengeOfVerifier = function(/* CPString */ verifier)
     // client's valid redirect URIs: by default the page's own address,
     // without its query and fragment.
     CPURL    _redirectURL @accessors(property=redirectURL);
+    // PORT: what the sign-in asks the provider for: by default "openid
+    // profile", where ODataKit always asks for offline_access too. An
+    // offline refresh token is not ended by signing out, and a provider
+    // may refuse it to a user (Keycloak, without the offline_access
+    // role); a provider that gives a refresh token only for
+    // offline_access (Auth0, Okta, Entra ID) is asked for it here.
+    CPString _scope       @accessors(property=scope);
 
     id       _secrets;
     CPURL    _authorizationEndpoint;
@@ -346,6 +353,9 @@ ODataSignInChallengeOfVerifier = function(/* CPString */ verifier)
     // that refreshes the access token before it runs out.
     BOOL     _refreshing;
     id       _refreshTimer;
+    // PORT: the access token last answered with: a configuration keeps it
+    // until the service refuses it.
+    CPString _given;
 }
 
 - (id)initWithServiceRoot:(CPURL)serviceRoot secrets:(id)secrets
@@ -354,6 +364,7 @@ ODataSignInChallengeOfVerifier = function(/* CPString */ verifier)
     {
         _serviceRoot = [serviceRoot copy];
         _secrets = secrets;
+        _scope = @"openid profile";
 
         var kept = [self kept];
 
@@ -715,7 +726,7 @@ var ODSSignInString = function(value)
 
     var endpoint = [_authorizationEndpoint absoluteString],
         query = ODSSignInForm(@{ @"response_type": @"code", @"client_id": _clientID, @"redirect_uri": [redirect absoluteString],
-                                 @"scope": @"openid profile offline_access", @"state": state,
+                                 @"scope": _scope || @"openid", @"state": state,
                                  @"code_challenge": ODataSignInChallengeOfVerifier(verifier), @"code_challenge_method": @"S256" });
 
     [self openPage:[CPURL URLWithString:endpoint + (endpoint.indexOf("?") >= 0 ? "&" : "?") + query]];
@@ -799,7 +810,15 @@ var ODSSignInString = function(value)
             return;
         }
 
-        [self fail:error && !response ? error : ODSSignInError(@"Signing in failed: " + (d.error_description || d.error || @"no answer"))];
+        // No answer the page may read: the provider answered without
+        // CORS's header, as Keycloak answers a refusal (a scope it does not
+        // give the user, a code it does not take), or this page is not
+        // among the client's web origins.
+        if (!response)
+            [self fail:ODSSignInError(@"The sign-in provider did not answer this page (" + [_tokenEndpoint absoluteString] +
+                                      @"): it refused the sign-in without saying why here (its log says), or the page's origin is not among its client's web origins.")];
+        else
+            [self fail:ODSSignInError(@"Signing in failed: " + (d.error_description || d.error || @"no answer"))];
     }];
 
     return YES;
@@ -856,8 +875,11 @@ var ODSSignInString = function(value)
 // a fresh one when it ran out or the server refused it (refresh); here
 // nothing may wait, and the one there is answers at once. A fresh one is
 // asked for meanwhile, and the next request has it: the access token is
-// refreshed before it runs out (-refreshLater), so a request seldom finds
-// it run out, and one the server refused is asked again by the app.
+// refreshed before it runs out (-refreshLater). A configuration keeps the
+// token it was given until the service refuses it: then, if the one kept
+// is another and still good (refreshed meanwhile), it is answered with at
+// once, and the client sends the request again with it; else a refresh is
+// asked for, nil is answered, and the app asks again.
 - (CPString)accessTokenForAuthorization:(id)authorization refresh:(BOOL)refresh
 {
     if (_kind !== ODataSignInOpenID)
@@ -867,15 +889,22 @@ var ODSSignInString = function(value)
         access = [k objectForKey:@"access"],
         expires = [[k objectForKey:@"expires"] doubleValue] || 0;
 
-    if (!refresh && [access length] && expires - 30 > new Date().getTime() / 1000)
-        return access;
+    var good = [access length] && expires - 30 > new Date().getTime() / 1000;
 
-    if (![[k objectForKey:@"refresh"] length])
-        return refresh ? nil : access;
+    // PORT: refused (refresh) while the one kept is good and another than
+    // the one last answered with: it was refreshed meanwhile, and the
+    // configuration still had the one before. That one at once, and the
+    // request is sent again with it.
+    if (good && (!refresh || access !== _given))
+        return (_given = access);
 
-    [self refresh];
+    if ([[k objectForKey:@"refresh"] length])
+        [self refresh];
 
-    return refresh ? nil : access;
+    if (refresh)
+        return nil;
+
+    return (_given = access);
 }
 
 // PORT: the refresh, asked for and not waited for: the token endpoint
