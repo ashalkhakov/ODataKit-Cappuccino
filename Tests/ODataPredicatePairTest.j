@@ -62,6 +62,42 @@ var OISPairAttribute = function(/* CPString */ name, /* int */ type)
     return attribute;
 };
 
+// Notes, each with its lists: Transformable attributes holding arrays,
+// their OData.type a Collection(...).
+var OISPairNotesModel = function()
+{
+    var note = [[CPEntityDescription alloc] init];
+
+    [note setName:@"Note"];
+    [note setManagedObjectClassName:@"CPManagedObject"];
+    [note setUserInfo:@{ @"OData.entitySet": @"Notes" }];
+
+    var identifier = OISPairAttribute(@"id", CPInteger32AttributeType);
+
+    [identifier setUserInfo:@{ @"OData.key": @"YES", @"OData.property": @"NoteID" }];
+
+    var properties = [identifier, OISPairAttribute(@"title", CPStringAttributeType)],
+        lists = @{ @"tags": @"Collection(Edm.String)", @"scores": @"Collection(Edm.Int64)", @"ratios": @"Collection(Edm.Double)",
+                   @"flags": @"Collection(Edm.Boolean)", @"dates": @"Collection(Edm.DateTimeOffset)" },
+        names = [[lists allKeys] sortedArrayUsingSelector:@selector(compare:)];
+
+    for (var i = 0; i < [names count]; i++)
+    {
+        var list = OISPairAttribute(names[i], CPTransformableAttributeType);
+
+        [list setUserInfo:@{ @"OData.type": [lists objectForKey:names[i]] }];
+        [properties addObject:list];
+    }
+
+    [note setProperties:properties];
+
+    var model = [[CPManagedObjectModel alloc] init];
+
+    [model setEntities:[note]];
+
+    return model;
+};
+
 var OISMakeStaffModel = function()
 {
     var employee = [[CPEntityDescription alloc] init];
@@ -1159,6 +1195,123 @@ var OISWithoutETags = function(/* id */ json)
     [self assert:@"name" equals:[property name]];
     [self assertNull:[builder keyPathForPath:[@"Suppliers", @"City"] entity:product property:nil error:@ref(error)]];
     [self assert:400 equals:[error code]];
+}
+
+// Notes' rows, as a client or ODataSync sends them.
+- (CPArray)noteRows
+{
+    return [
+        @{ @"NoteID": 1, @"Title": @"one", @"Tags": [@"a", @"b"], @"Scores": [1, 2, 3], @"Ratios": [0.5], @"Flags": [YES],
+           @"Dates": [@"2024-01-01T00:00:00Z"] },
+        @{ @"NoteID": 2, @"Title": @"two", @"Tags": [@"b"], @"Scores": [10], @"Ratios": [1.5, 2.5], @"Flags": [NO, NO],
+           @"Dates": [@"2025-06-01T12:00:00Z", @"2026-01-01T00:00:00Z"] },
+        @{ @"NoteID": 3, @"Title": @"three", @"Tags": [], @"Scores": [], @"Ratios": [], @"Flags": [], @"Dates": [] },
+        @{ @"NoteID": 4, @"Title": @"four" },
+        @{ @"NoteID": 5, @"Title": @"five", @"Tags": [@"c", @"a"], @"Scores": [3, 30] },
+    ];
+}
+
+// A context of the rows, decoded by the mapper's coder as a service would.
+- (CPManagedObjectContext)notesIn:(CPManagedObjectModel)model
+{
+    var note = [[model entitiesByName] objectForKey:@"Note"],
+        coder = [_mapper values],
+        rows = [self noteRows],
+        context = [self contextForModel:model storeType:CPInMemoryStoreType];
+
+    for (var r = 0; r < [rows count]; r++)
+    {
+        var row = rows[r],
+            object = [CPEntityDescription insertNewObjectForEntityForName:@"Note" inManagedObjectContext:context],
+            keys = [row allKeys];
+
+        for (var k = 0; k < [keys count]; k++)
+        {
+            var attribute = [_mapper propertyForWireName:keys[k] entity:note],
+                value = [coder coreDataValueForJSON:[row objectForKey:keys[k]] attribute:attribute];
+
+            [self assertNotNull:value message:keys[k]];
+            [object setValue:value forKey:[attribute name]];
+        }
+    }
+
+    var error = nil;
+
+    [self assertTrue:[context save:@ref(error)] message:[error description]];
+
+    return context;
+}
+
+// An attribute's collection of values (a Transformable holding an array),
+// in every store: written and read through the service as an array, and
+// asked with any, all and $count, which no store evaluates: each gives the
+// rows the rest of the filter allows, and the service the same answer
+// over all of them.
+// LATER: ODataService, which writes, reads and filters the rows here
+// (testCollectionsOfValuesInTheBuilder asks the builder the same).
+- (void)later_testCollectionsOfValuesInEveryStore
+{
+}
+
+// PORT: ODataKit's testCollectionsOfValuesInEveryStore asks a service;
+// here the builder, as the service does: the rows decoded by the mapper's
+// coder, the filter built for memory and evaluated over every row.
+- (void)testCollectionsOfValuesInTheBuilder
+{
+    var model = OISPairNotesModel(),
+        note = [[model entitiesByName] objectForKey:@"Note"],
+        builder = [self builderForModel:model],
+        coder = [_mapper values],
+        rows = [self noteRows],
+        expected = @{
+            @"Tags/any(t:t eq 'a')": [1, 5],
+            @"Tags/any(t:t eq 'b') and Title ne 'two'": [1],
+            @"not Tags/any()": [3, 4],
+            @"Tags/all(t:t ne 'b')": [3, 4, 5],
+            @"Tags/$count eq 2": [1, 5],
+            @"Scores/any(s:s gt 5)": [2, 5],
+            @"Scores/all(s:s lt 5)": [1, 3, 4],
+            @"Ratios/any(r:r ge 2.5)": [2],
+            @"Flags/any(f:f eq true)": [1],
+            @"Dates/any(d:d gt 2025-01-01T00:00:00Z)": [2],
+        },
+        filters = [expected allKeys],
+        context = [self notesIn:model],
+        error = nil,
+        all = [context executeFetchRequest:[CPFetchRequest fetchRequestWithEntityName:@"Note"] error:@ref(error)];
+
+    for (var i = 0; i < [filters count]; i++)
+    {
+        var filter = filters[i],
+            expression = [ODataExpression expressionWithString:filter error:@ref(error)];
+
+        [self assertNotNull:expression message:filter + @": " + error];
+        [self assertTrue:[builder expressionIsForMemory:expression entity:note aliases:nil computed:nil] message:filter];
+
+        var predicate = [builder predicateForExpression:expression entity:note aliases:nil error:@ref(error)];
+
+        [self assertNotNull:predicate message:filter + @": " + error];
+
+        var selected = [[[all filteredArrayUsingPredicate:predicate] valueForKey:@"id"] sortedArrayUsingSelector:@selector(compare:)];
+
+        [self assert:[expected objectForKey:filter] equals:selected message:filter + @" read as " + predicate];
+    }
+
+    // As they were written.
+    var two = [[all filteredArrayUsingPredicate:[CPPredicate predicateWithFormat:@"id == 2"]] firstObject],
+        lists = [@"Tags", @"Scores", @"Ratios", @"Flags", @"Dates"];
+
+    for (var i = 0; i < [lists count]; i++)
+    {
+        var attribute = [_mapper propertyForWireName:lists[i] entity:note];
+
+        [self assert:[rows[1] objectForKey:lists[i]] equals:[coder JSONForCoreDataValue:[two valueForKey:[attribute name]] attribute:attribute] message:lists[i]];
+    }
+
+    // What reads no collection of values is the store's.
+    var title = [ODataExpression expressionWithString:@"Title eq 'one'" error:@ref(error)];
+
+    [self assertFalse:[builder expressionIsForMemory:title entity:note aliases:nil computed:nil]];
 }
 
 @end

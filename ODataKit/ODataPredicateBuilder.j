@@ -39,7 +39,7 @@
 
 var OISTermValue = 0,       // a scalar: an attribute's value, a count, a computed value
     OISTermEntity = 1,      // one object: $it, a lambda's variable, a to-one relationship
-    OISTermCollection = 2,  // a to-many relationship
+    OISTermCollection = 2,  // a to-many relationship, or an attribute's collection of values
     OISTermLiteral = 3;     // a literal, typed once it is known what it meets
 
 // What an expression stands for, on the way to a CPExpression.
@@ -55,6 +55,9 @@ var OISTermValue = 0,       // a scalar: an attribute's value, a count, a comput
     // types what it meets
     CPAttributeDescription _attribute @accessors(property=attribute);
     CPEntityDescription    _entity @accessors(property=entity);
+    // A collection of values (an attribute holding an array: Collection(Edm.String))
+    // and each of its elements: the elements' type, which types what one meets.
+    CPString               _elementTypeName @accessors(copy, property=elementTypeName);
     // for messages
     CPString               _wireName @accessors(copy, property=wireName);
     ODataExpression        _literal @accessors(property=literal);
@@ -94,6 +97,81 @@ var OISTermValue = 0,       // a scalar: an attribute's value, a count, a comput
     }
 
     return self;
+}
+
+@end
+
+// An attribute's collection of values, as an array whatever the attribute
+// holds: none for nil (OData has no null collection, Part 3 section 7.2.1:
+// an attribute never given one is the empty one), so that counting it, and
+// a SUBQUERY over it, never meet nil. Evaluated in memory only: no store
+// reads inside a Transformable.
+@implementation OISValuesExpression : CPExpression
+{
+    CPExpression _source @accessors(property=source);
+}
+
++ (id)valuesOf:(CPExpression)source
+{
+    var e = [[self alloc] initWithExpressionType:CPFunctionExpressionType];
+
+    [e setSource:source];
+
+    return e;
+}
+
+// Immutable, as expressions are.
+- (id)copy
+{
+    return self;
+}
+
+- (CPString)function
+{
+    return @"values:";
+}
+
+- (CPArray)arguments
+{
+    return [_source];
+}
+
+- (CPString)description
+{
+    return @"values(" + [_source description] + @")";
+}
+
+- (CPString)predicateFormat
+{
+    return [self description];
+}
+
+- (id)expressionValueWithObject:(id)object context:(CPMutableDictionary)context
+{
+    var value = nil;
+
+    try
+    {
+        value = [_source expressionValueWithObject:object context:context];
+    }
+    catch (exception)
+    {
+        value = nil;
+    }
+
+    if (value == nil)
+        return [];
+
+    if ([value isKindOfClass:[CPArray class]])
+        return value;
+
+    if ([value isKindOfClass:[CPOrderedSet class]])
+        return [value array];
+
+    if ([value isKindOfClass:[CPSet class]])
+        return [value allObjects];
+
+    return [];
 }
 
 @end
@@ -186,6 +264,15 @@ var OISRoundingDown = function()
 {
     return [CPDecimalNumberHandler decimalNumberHandlerWithRoundingMode:CPRoundDown scale:0 raiseOnExactness:NO
                                                         raiseOnOverflow:NO raiseOnUnderflow:NO raiseOnDivideByZero:NO];
+};
+
+// Collection(Edm.String) is of Edm.String; nil for what is no collection.
+var OISElementTypeName = function(/* CPString */ type)
+{
+    if (![type hasPrefix:@"Collection("] || ![type hasSuffix:@")"])
+        return nil;
+
+    return type.substring(11, type.length - 1);
 };
 
 // The function an arithmetic operator is in CPExpression: Cocoa's names.
@@ -453,6 +540,9 @@ var OISMaxDateRanges = 200;
     Function               _dynamicProperty @accessors(property=dynamicProperty);
     id                     _userInfo @accessors(property=userInfo);
     BOOL                   _sorting @accessors(property=sorting);
+    // What was built reads inside a collection of values: memory's to
+    // evaluate, no store's.
+    BOOL                   _readsValues @accessors(property=readsValues);
     // $compute's names, and how deep one stands for another.
     CPDictionary           _computed @accessors(copy, property=computed);
     int                    _computeDepth @accessors(property=computeDepth);
@@ -479,6 +569,7 @@ var OISMaxDateRanges = 200;
     if (self = [super init])
     {
         _sorting = NO;
+        _readsValues = NO;
         _computeDepth = 0;
         _variables = 0;
     }
@@ -703,6 +794,9 @@ var OISMaxDateRanges = 200;
     if ([base kind] != OISTermEntity && [base kind] != OISTermCollection)
         return [self unsupported:@"A cast of " + ([base wireName] || @"a value")];
 
+    if ([base elementTypeName])
+        return [self fail:400 message:[base wireName] + @" holds values, which are of no entity type"];
+
     if (![type isKindOfEntity:[base entity]] && ![[base entity] isKindOfEntity:type])
         return [self fail:400 message:name + @" is not derived from " + [[base entity] name] + @", nor it from " + name];
 
@@ -922,6 +1016,28 @@ var OISMaxDateRanges = 200;
 
 #pragma mark Literals
 
+- (id)valueOfLiteral:(ODataExpression)literal typedBy:(OISTerm)term ok:(@ref)ok
+{
+    var element = [term kind] == OISTermValue ? [term elementTypeName] : nil,
+        value = [literal value];
+
+    if (!element || OISIsNull(value))
+        return [self valueOfLiteral:literal attribute:[term attribute] || [[term inner] attribute] ok:ok];
+
+    // An element of a collection of values: typed as the collection says.
+    @deref(ok) = YES;
+
+    var typed = [[_mapper values] valueForJSON:value typeName:element];
+
+    if (!OISIsNull(typed))
+        return typed;
+
+    @deref(ok) = NO;
+    [self fail:400 message:[literal description] + @" is not a value of " + element];
+
+    return nil;
+}
+
 - (id)valueOfLiteral:(ODataExpression)literal attribute:(CPAttributeDescription)attribute ok:(@ref)ok
 {
     @deref(ok) = YES;
@@ -964,7 +1080,7 @@ var OISMaxDateRanges = 200;
     if ([t kind] == OISTermLiteral)
     {
         var ok = YES,
-            value = [self valueOfLiteral:[t literal] attribute:[other attribute] || [[other inner] attribute] ok:@ref(ok)];
+            value = [self valueOfLiteral:[t literal] typedBy:other ok:@ref(ok)];
 
         if (ok && [other computed] && value != nil && [value isKindOfClass:[CPNumber class]])
             value = OISPlainNumber(value);
@@ -1107,6 +1223,14 @@ var OISMaxDateRanges = 200;
         return t;
     }
 
+    if ([collection elementTypeName])
+    {
+        // Of values: counted here.
+        [t setExpression:[CPExpression expressionForFunction:@"count:" arguments:[[self pathExpression:collection]]]];
+
+        return t;
+    }
+
     [t setVariable:[collection variable]];
     [t setKeyPath:[collection keyPath] + @".@count"];
 
@@ -1184,7 +1308,20 @@ var OISMaxDateRanges = 200;
     [t setKeyPath:[base keyPath] ? [base keyPath] + @"." + name : name];
     [t setWireName:[base wireName] ? [base wireName] + @"/" + [e name] : [e name]];
 
-    if (isAttribute)
+    var values = [_mapper values],
+        elements = isAttribute && [values edmTypeOfAttribute:property] == ODataEdmCollection
+            ? OISElementTypeName([values typeNameOfAttribute:property]) : nil;
+
+    if (elements)
+    {
+        // A collection of values (Tags, a Collection(Edm.String)): an array in
+        // a Transformable, which any, all and $count read here, in memory.
+        [t setKind:OISTermCollection];
+        [t setElementTypeName:elements];
+        [t setExpression:[OISValuesExpression valuesOf:[self pathExpression:t]]];
+        _readsValues = YES;
+    }
+    else if (isAttribute)
     {
         [t setKind:OISTermValue];
         [t setAttribute:property];
@@ -1613,7 +1750,7 @@ var OISMaxDateRanges = 200;
             if (!t)
                 return nil;
 
-            if ([t kind] == OISTermValue && [t attribute] && [[t attribute] attributeType] == CPBooleanAttributeType)
+            if ([t kind] == OISTermValue && (([t attribute] && [[t attribute] attributeType] == CPBooleanAttributeType) || [t elementTypeName] == @"Edm.Boolean"))
             {
                 var p = OISCompare([self valueExpression:t typedBy:nil], CPEqualToPredicateOperatorType, OISConstant(YES), 0);
 
@@ -2746,7 +2883,7 @@ var OISMaxDateRanges = 200;
             continue;
 
         var ok = YES,
-            typed = [self valueOfLiteral:value attribute:[l attribute] ok:@ref(ok)];
+            typed = [self valueOfLiteral:value typedBy:l ok:@ref(ok)];
 
         if (!ok)
             return nil;
@@ -2888,6 +3025,14 @@ var OISMaxDateRanges = 200;
     [element setKind:OISTermEntity];
     [element setVariable:@"v" + _variables++];
     [element setEntity:[collection entity]];
+
+    if ([collection elementTypeName])
+    {
+        // A value, which may be null.
+        [element setKind:OISTermValue];
+        [element setElementTypeName:[collection elementTypeName]];
+        [element setNullables:[[self pathExpression:element]]];
+    }
 
     return element;
 }
@@ -3162,7 +3307,12 @@ var OISSimplified = function(/* CPPredicate */ p)
 // A boolean expression over the entity's properties: eq ne gt ge lt le in,
 // and or not, add sub mul div mod, contains startswith endswith, tolower
 // toupper length now, any and all over to-many relationships, $count of a
-// to-many relationship, parameter aliases; type casts (NS.Manager/Budget,
+// to-many relationship, parameter aliases; any and all over an attribute's
+// collection of values (Tags/any(t:t eq 'x'), of a Transformable attribute
+// holding an array, its OData.type a Collection(...)) and its $count, the
+// literals typed by the collection's element type: a predicate for memory
+// only (-expressionIsForMemory:...), since no store reads inside a
+// Transformable; type casts (NS.Manager/Budget,
 // Boss/NS.Manager, Staff/NS.Manager/$count, cast(Boss,NS.Manager)) and
 // isof(NS.Manager), isof(Boss,NS.Manager); year, date, floor, ceiling and
 // round compared with a literal, as a range of their argument (year(d) eq
@@ -3246,6 +3396,23 @@ var OISSimplified = function(/* CPPredicate */ p)
     [build predicate:expression];
 
     return [[build wanted] allValues];
+}
+
+// Whether what an expression stands for (a $filter's predicate, an
+// $orderby item's value) is evaluated in memory only, over objects read:
+// it reads the elements of a collection of values (any, all or $count of
+// an attribute holding an array), which a store keeps as one archive. One
+// that cannot be built at all is NO: building it says why.
+- (BOOL)expressionIsForMemory:(ODataExpression)expression entity:(CPEntityDescription)entity
+                      aliases:(CPDictionary)aliases computed:(CPDictionary)computed
+{
+    var build = [self buildForEntity:entity aliases:aliases];
+
+    [build setWanted:[CPMutableDictionary dictionary]];  // a date's span is not read to know
+    [build setComputed:computed || @{}];
+    [build predicate:expression];  // a value's too: what is no condition is read as a term
+
+    return [build readsValues];
 }
 
 // $compute (Part 2 section 5.1.3): its names stand for their expressions,

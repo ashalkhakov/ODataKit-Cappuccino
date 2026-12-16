@@ -255,6 +255,80 @@
     [self assertPredicate:@"unitPrice + 1 > 20" filter:@"UnitPrice add 1 gt 20"];
 }
 
+// An attribute holding a collection of values (its OData.type a
+// Collection(...)): CONTAINS and IN ask whether some element is the value,
+// as ANY does, so they are written as any(); of a string, CONTAINS is
+// still contains().
+- (void)testContainsAndInOfACollectionOfValuesAreAny
+{
+    var note = [[CPEntityDescription alloc] init];
+
+    [note setName:@"Note"];
+    [note setManagedObjectClassName:@"CPManagedObject"];
+    [note setUserInfo:@{ ODataUserInfoEntitySet: @"Notes" }];
+
+    var properties = [],
+        types = @{ @"id": [CPInteger32AttributeType, @""], @"title": [CPStringAttributeType, @""],
+                   @"tags": [CPTransformableAttributeType, @"Collection(Edm.String)"],
+                   @"scores": [CPTransformableAttributeType, @"Collection(Edm.Int64)"],
+                   @"dates": [CPTransformableAttributeType, @"Collection(Edm.DateTimeOffset)"] },
+        names = [[types allKeys] sortedArrayUsingSelector:@selector(compare:)];
+
+    for (var i = 0; i < [names count]; i++)
+    {
+        var name = names[i],
+            attribute = [[CPAttributeDescription alloc] init];
+
+        [attribute setName:name];
+        [attribute setAttributeType:[types objectForKey:name][0]];
+
+        if ([[types objectForKey:name][1] length])
+            [attribute setUserInfo:@{ ODataUserInfoType: [types objectForKey:name][1] }];
+
+        if (name === @"id")
+            [attribute setUserInfo:@{ @"OData.key": @"YES" }];
+
+        [properties addObject:attribute];
+    }
+
+    [note setProperties:properties];
+
+    var model = [[CPManagedObjectModel alloc] init];
+
+    [model setEntities:[note]];
+
+    var translator = [[ODataPredicateTranslator alloc] initWithMapper:[[ODataPropertyMapper alloc] init] entity:note],
+        expected = @{
+            @"ANY tags == 'x'": @"Tags/any(x0:x0 eq 'x')",
+            @"tags CONTAINS 'x'": @"Tags/any(x0:x0 eq 'x')",
+            @"'x' IN tags": @"Tags/any(x0:x0 eq 'x')",
+            @"tags CONTAINS[c] 'X'": @"Tags/any(x0:tolower(x0) eq tolower('X'))",
+            @"NOT (tags CONTAINS 'x')": @"not Tags/any(x0:x0 eq 'x')",
+            @"tags CONTAINS 'x' AND title == 'y'": @"Tags/any(x0:x0 eq 'x') and Title eq 'y'",
+            @"scores CONTAINS 3": @"Scores/any(x0:x0 eq 3)",
+            @"7 IN scores": @"Scores/any(x0:x0 eq 7)",
+            @"ALL scores < 5": @"Scores/all(x0:x0 lt 5)",
+            @"title CONTAINS 'x'": @"contains(Title, 'x')",
+        },
+        formats = [expected allKeys];
+
+    for (var i = 0; i < [formats count]; i++)
+    {
+        var format = formats[i],
+            error = nil,
+            got = [translator translatePredicate:[CPPredicate predicateWithFormat:format] error:@ref(error)];
+
+        [self assert:[expected objectForKey:format] equals:got message:format + @": " + error];
+        [self assertParses:got];
+    }
+
+    // An element's literal is the collection's element type's.
+    var error = nil,
+        dated = [CPPredicate predicateWithFormat:@"dates CONTAINS %@", ODataDateFromString(@"2026-03-04T05:06:07Z")];
+
+    [self assert:@"Dates/any(x0:x0 eq 2026-03-04T05:06:07Z)" equals:[translator translatePredicate:dated error:@ref(error)] message:[error description]];
+}
+
 // A model's name override that is no OData identifier: a problem of the
 // model, and an error of the fetch that names it, not an exception.
 - (void)testNameOverrideNoIdentifier

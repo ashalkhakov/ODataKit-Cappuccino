@@ -251,6 +251,89 @@
     [self assert:@"null" equals:[_coder literalForValue:nil attribute:nil]];
 }
 
+#pragma mark - Collections
+
+// A collection is never null (CSDL section 7.2.1): an attribute never
+// given one is written as the empty collection.
+- (void)testACollectionWithNoValueIsEmpty
+{
+    var tags = [self attribute:CPTransformableAttributeType edm:@"Collection(Edm.String)"],
+        serving = [[ODataValueCoder alloc] init];
+
+    [serving setWritesNoCollectionAsEmpty:YES];
+    [self assert:[] equals:[serving JSONForCoreDataValue:nil attribute:tags]];
+    [self assert:[] equals:[serving JSONForCoreDataValue:[CPNull null] attribute:tags]];
+    [self assert:[@"a", @"b"] equals:[serving JSONForCoreDataValue:[@"a", @"b"] attribute:tags]];
+    [self assert:[CPNull null] equals:[serving JSONForCoreDataValue:nil attribute:[self attribute:CPStringAttributeType edm:nil]]];
+    [self assert:[CPNull null] equals:[_coder JSONForCoreDataValue:nil attribute:tags] message:@"a client's coder writes null"];
+    [self assert:[] equals:[_coder coreDataValueForJSON:[] attribute:tags]];
+}
+
+// Elements as an attribute of their type would hold them, both ways.
+// PORT: ODataKit's Int64 element is 9007199254740993, past 2^53, which a
+// number here does not keep (later_testInt64KeepsEveryDigit); this one
+// is within it.
+- (void)testCollectionsOfPrimitiveValues
+{
+    var scores = [self attribute:CPTransformableAttributeType edm:@"Collection(Edm.Int64)"];
+
+    [self assert:[1, 9007199254740991] equals:[_coder coreDataValueForJSON:[1, @"9007199254740991"] attribute:scores]];
+    [self assert:[@"1", @"9007199254740991"] equals:[_coder JSONForCoreDataValue:[1, 9007199254740991] attribute:scores]
+         message:@"IEEE754Compatible: as strings"];
+
+    var dates = [self attribute:CPTransformableAttributeType edm:@"Collection(Edm.DateTimeOffset)"],
+        date = [self date:@"2026-03-04T05:06:07Z"];
+
+    [self assert:[date] equals:[_coder coreDataValueForJSON:[@"2026-03-04T05:06:07Z"] attribute:dates]];
+    [self assert:[@"2026-03-04T05:06:07Z"] equals:[_coder JSONForCoreDataValue:[date] attribute:dates]];
+
+    var flags = [self attribute:CPTransformableAttributeType edm:@"Collection(Edm.Boolean)"];
+
+    [self assert:[YES, NO] equals:[_coder coreDataValueForJSON:[YES, NO] attribute:flags]];
+
+    var ratios = [self attribute:CPTransformableAttributeType edm:@"Collection(Edm.Double)"];
+
+    [self assert:[2.0, 0.25, Infinity] equals:[_coder coreDataValueForJSON:[2, 0.25, @"INF"] attribute:ratios]];
+}
+
+// A coder that checks elements (a service's) reads no collection with an
+// element of another type; one that does not (a client's) reads what it
+// can of it.
+- (void)testCheckedElements
+{
+    var mistyped = @{ @"Collection(Edm.String)": [[@"a", 1], [YES], [[@"a"]]],
+                      @"Collection(Edm.Int64)": [[@"x"], [1.5], [YES]],
+                      @"Collection(Edm.Double)": [[@"1.5"], [NO]],
+                      @"Collection(Edm.Boolean)": [[1], [@"true"]],
+                      @"Collection(Edm.DateTimeOffset)": [[@"yesterday"], [20260304]] },
+        checking = [[ODataValueCoder alloc] init],
+        types = [mistyped allKeys];
+
+    [checking setChecksElements:YES];
+
+    for (var i = 0; i < [types count]; i++)
+    {
+        var type = types[i],
+            attribute = [self attribute:CPTransformableAttributeType edm:type],
+            jsons = [mistyped objectForKey:type];
+
+        for (var j = 0; j < [jsons count]; j++)
+        {
+            var json = jsons[j];
+
+            [self assertNull:[checking coreDataValueForJSON:json attribute:attribute] message:type + @": " + [json description]];
+            [self assertNotNull:[_coder coreDataValueForJSON:json attribute:attribute] message:type + @": " + [json description]];
+        }
+
+        [self assertNull:[checking coreDataValueForJSON:@"a" attribute:attribute] message:type + @": not a collection"];
+        [self assert:[[CPNull null]] equals:[checking coreDataValueForJSON:[[CPNull null]] attribute:attribute] message:type + @": a null element"];
+    }
+
+    var scores = [self attribute:CPTransformableAttributeType edm:@"Collection(Edm.Int64)"];
+
+    [self assert:[12, 3] equals:[checking coreDataValueForJSON:[@"12", 3] attribute:scores] message:@"an Int64 as a string is one"];
+}
+
 #pragma mark - Through the translator
 
 - (void)testPredicateLiteralsFollowTheComparedAttribute

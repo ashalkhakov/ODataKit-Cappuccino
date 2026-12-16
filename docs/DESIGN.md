@@ -157,6 +157,10 @@ kept as `later_test…`.
   `ODataServiceTests.m` cases asked of a service written down in the test
   (`Tests/ODataStoreFeaturesTest.j`, `Tests/OISScriptedTransport.j`), there
   being no `ODataService` here to ask.
+- `ODataPredicatePairTest.j` asks the builder what ODataKit's pair tests
+  of collections of values ask a service: the rows decoded by the coder,
+  the filter built and evaluated over them in memory, as the service
+  does (`-expressionIsForMemory:…`).
 - `ODataOperationCall` is called with a target and an action, which are
   ODataKit's own; its `-invoke:` waits and is not here, and
   `-invokeODataOperation:parameters:error:` takes a `completionHandler:`
