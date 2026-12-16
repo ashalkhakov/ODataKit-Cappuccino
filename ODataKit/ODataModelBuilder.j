@@ -51,6 +51,7 @@
 
 @import "ODataPropertyMapper.j"
 @import "ODataValue.j"
+@import "ODataGeographyPoint.j"
 @import "ODataError.j"
 @import "OISXML.j"
 @import "ODataRegex.j"
@@ -143,6 +144,10 @@ var OISAttributeType = function(edm, schema)
 
     if ([schema complexTypeNamed:edm])
         return [CPTransformableAttributeType, [schema qualifiedName:edm]];
+
+    // A point on the Earth: Transformable, an ODataGeographyPoint.
+    if (edm === @"Edm.GeographyPoint")
+        return [CPTransformableAttributeType, edm];
 
     if ([schema enumTypeNamed:edm])
         return [CPStringAttributeType, [schema qualifiedName:edm]];
@@ -683,6 +688,15 @@ var OISAddUserInfo = function(/* OISXMLElement */ parent, /* CPDictionary */ inf
                 [attr setValueTransformerName:@"NSSecureUnarchiveFromData"];
                 [attr setAttributeValueClassName:marked === @"Org.OData.JSON.V1.JSON" ? nil
                                                : [property isCollection] ? @"NSArray" : @"NSDictionary"];
+
+                // Points are no property-list values: a transformer of their own.
+                if ([marked hasSuffix:@"Edm.GeographyPoint"] || [marked hasSuffix:@"Edm.GeographyPoint)"])
+                {
+                    [attr setValueTransformerName:ODataGeographyPointTransformerName];
+
+                    if (![property isCollection])
+                        [attr setAttributeValueClassName:@"ODataGeographyPoint"];
+                }
             }
 
             own.push(attr);

@@ -440,6 +440,87 @@
     [self assertNotNull:error];
 }
 
+// geo.distance, of a point attribute and a point, in a comparison, in
+// arithmetic and as what a fetch is sorted by.
+- (void)testDistanceIsGeoDistance
+{
+    var place = [[CPEntityDescription alloc] init];
+
+    [place setName:@"Place"];
+    [place setManagedObjectClassName:@"CPManagedObject"];
+    [place setUserInfo:@{ ODataUserInfoEntitySet: @"Places" }];
+
+    var properties = [],
+        types = @{ @"id": CPInteger32AttributeType, @"name": CPStringAttributeType,
+                   @"location": CPTransformableAttributeType, @"home": CPTransformableAttributeType },
+        names = [[types allKeys] sortedArrayUsingSelector:@selector(compare:)];
+
+    for (var i = 0; i < [names count]; i++)
+    {
+        var name = names[i],
+            attribute = [[CPAttributeDescription alloc] init];
+
+        [attribute setName:name];
+        [attribute setAttributeType:[types objectForKey:name]];
+
+        if ([attribute attributeType] == CPTransformableAttributeType)
+        {
+            [attribute setValueTransformerName:ODataGeographyPointTransformerName];
+            [attribute setUserInfo:@{ ODataUserInfoType: @"Edm.GeographyPoint" }];
+        }
+
+        if (name === @"id")
+            [attribute setUserInfo:@{ @"OData.key": @"YES" }];
+
+        [properties addObject:attribute];
+    }
+
+    [place setProperties:properties];
+
+    var model = [[CPManagedObjectModel alloc] init];
+
+    [model setEntities:[place]];
+
+    var translator = [[ODataPredicateTranslator alloc] initWithMapper:[[ODataPropertyMapper alloc] init] entity:place],
+        seattle = [ODataGeographyPoint pointWithLatitude:47.6062 longitude:-122.3321],
+        distance = [ODataGeoDistanceExpression expressionForDistanceFromKeyPath:@"location" toPoint:seattle],
+        written = @"geo.distance(Location, geography'SRID=4326;POINT(-122.3321 47.6062)')",
+        error = nil;
+
+    [self assert:written equals:[translator translateExpression:distance error:@ref(error)] message:[error description]];
+
+    var near = [CPComparisonPredicate predicateWithLeftExpression:distance rightExpression:[CPExpression expressionForConstantValue:5000]
+                                                         modifier:CPDirectPredicateModifier type:CPLessThanPredicateOperatorType options:0],
+        got = [translator translatePredicate:near error:@ref(error)];
+
+    [self assert:written + @" lt 5000" equals:got message:[error description]];
+    [self assertParses:got];
+
+    var named = [CPCompoundPredicate andPredicateWithSubpredicates:[near, [CPPredicate predicateWithFormat:@"name BEGINSWITH 'S'"]]];
+
+    got = [translator translatePredicate:named error:@ref(error)];
+    [self assert:written + @" lt 5000 and startswith(Name, 'S')" equals:got message:[error description]];
+    [self assertParses:got];
+
+    // Between two attributes; and in kilometres.
+    var apart = [ODataGeoDistanceExpression expressionForDistanceFrom:[CPExpression expressionForKeyPath:@"location"]
+                                                                   to:[CPExpression expressionForKeyPath:@"home"]];
+
+    [self assert:@"geo.distance(Location, Home)" equals:[translator translateExpression:apart error:@ref(error)] message:[error description]];
+
+    var kilometres = [CPExpression expressionForFunction:@"divide:by:" arguments:[distance, [CPExpression expressionForConstantValue:1000]]],
+        far = [CPComparisonPredicate predicateWithLeftExpression:kilometres rightExpression:[CPExpression expressionForConstantValue:100]
+                                                        modifier:CPDirectPredicateModifier type:CPGreaterThanPredicateOperatorType options:0];
+
+    got = [translator translatePredicate:far error:@ref(error)];
+    [self assert:written + @" div 1000 gt 100" equals:got message:[error description]];
+    [self assertParses:got];
+
+    // A point compared: written as its literal.
+    got = [translator translatePredicate:[CPPredicate predicateWithFormat:@"location != nil"] error:@ref(error)];
+    [self assert:@"Location ne null" equals:got message:[error description]];
+}
+
 - (void)testUnknownNamesAreErrorsNotGuesses
 {
     var error = nil;

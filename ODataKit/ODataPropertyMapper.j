@@ -137,6 +137,10 @@ var OISCanHold = function(core, edm, schema)
     if ([edm hasPrefix:@"Collection("] || [schema complexTypeNamed:edm])
         return core == CPTransformableAttributeType;
 
+    // A point on the Earth: an ODataGeographyPoint.
+    if (edm === @"Edm.GeographyPoint")
+        return core == CPTransformableAttributeType;
+
     if ([schema enumTypeNamed:edm])
     {
         return core == CPStringAttributeType || core == CPInteger16AttributeType ||

@@ -9,6 +9,7 @@
 
 @import "ODataError.j"
 @import "ODataValue.j"
+@import "ODataGeographyPoint.j"
 @import "ODataTransport.j"
 @import "ODataBatch.j"
 @import "ODataConfiguration.j"

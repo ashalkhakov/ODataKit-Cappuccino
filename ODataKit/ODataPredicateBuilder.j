@@ -31,6 +31,7 @@
 
 @import "ODataError.j"
 @import "ODataValue.j"
+@import "ODataGeographyPoint.j"
 @import "ODataExpression.j"
 @import "ODataApply.j"
 @import "ODataRegex.j"
@@ -82,6 +83,9 @@ var OISTermValue = 0,       // a scalar: an attribute's value, a count, a comput
     // numbers (Apple's SQLite store compares a computed value with an
     // NSDecimalNumber as text).
     BOOL                   _computed @accessors(property=computed);
+    // A number whatever it is made of (a distance, and arithmetic on one):
+    // what it meets is a number too, with no attribute to say so.
+    BOOL                   _number @accessors(property=number);
     // A widening cast of an integer attribute: what the store holds is whole
     // numbers still (OISHoldsIntegers).
     BOOL                   _castOfIntegers @accessors(property=castOfIntegers);
@@ -93,6 +97,7 @@ var OISTermValue = 0,       // a scalar: an attribute's value, a count, a comput
     {
         _kind = OISTermValue;
         _computed = NO;
+        _number = NO;
         _castOfIntegers = NO;
     }
 
@@ -540,8 +545,8 @@ var OISMaxDateRanges = 200;
     Function               _dynamicProperty @accessors(property=dynamicProperty);
     id                     _userInfo @accessors(property=userInfo);
     BOOL                   _sorting @accessors(property=sorting);
-    // What was built reads inside a collection of values: memory's to
-    // evaluate, no store's.
+    // What was built reads inside a collection of values, or measures a
+    // distance: memory's to evaluate, no store's.
     BOOL                   _readsValues @accessors(property=readsValues);
     // $compute's names, and how deep one stands for another.
     CPDictionary           _computed @accessors(copy, property=computed);
@@ -1082,6 +1087,9 @@ var OISMaxDateRanges = 200;
         var ok = YES,
             value = [self valueOfLiteral:[t literal] typedBy:other ok:@ref(ok)];
 
+        if (ok && [other number] && value != nil && ![value isKindOfClass:[CPNumber class]])
+            return [self fail:400 message:[[t literal] description] + @" is not a number"];
+
         if (ok && [other computed] && value != nil && [value isKindOfClass:[CPNumber class]])
             value = OISPlainNumber(value);
 
@@ -1382,11 +1390,13 @@ var OISMaxDateRanges = 200;
 
     [plainL setComputed:YES];
     [plainL setAttribute:[l attribute]];
+    [plainL setNumber:[l number]];
 
     var plainR = [[OISTerm alloc] init];
 
     [plainR setComputed:YES];
     [plainR setAttribute:[r attribute]];
+    [plainR setNumber:[r number]];
 
     var le = [self valueExpression:l typedBy:plainR],
         re = [self valueExpression:r typedBy:plainL];
@@ -1401,6 +1411,7 @@ var OISMaxDateRanges = 200;
     [t setAttribute:[l attribute] || [r attribute]];
     [t setGuard:OISAnd([l guard], [r guard])];
     [t setComputed:YES];
+    [t setNumber:[l number] || [r number]];
     [t setNullables:[([l nullables] || []) arrayByAddingObjectsFromArray:[r nullables] || []]];
 
     return t;
@@ -1482,9 +1493,71 @@ var OISMaxDateRanges = 200;
     return t;
 }
 
+// geo.distance(a, b): the great circle between two points, in metres;
+// each a point attribute (an Edm.GeographyPoint) or a literal
+// (geography'SRID=4326;POINT(longitude latitude)'). A number like any
+// other, but measured in memory: no store measures a great circle, so the
+// service keeps a filter or an order that asks it to itself.
+- (OISTerm)distanceTerm:(ODataExpression)e
+{
+    var args = [e arguments] || [];
+
+    if ([e operand] || [e namedArguments] || [args count] != 2)
+        return [self fail:400 message:@"geo.distance takes two points"];
+
+    var points = [],
+        nullables = [],
+        guard = nil;
+
+    for (var i = 0; i < [args count]; i++)
+    {
+        var arg = args[i],
+            p = [self term:arg];
+
+        if (!p)
+            return nil;
+
+        if ([p kind] == OISTermLiteral)
+        {
+            var text = [[p literal] literalType] === @"Edm.GeographyPoint" ? [[p literal] value] : nil,
+                point = text ? [ODataGeographyPoint pointWithWellKnownText:text] : nil;
+
+            if (!point)
+                return [self fail:400 message:[[p literal] description] + @" is not a point: geography'SRID=4326;POINT(longitude latitude)' is"];
+
+            [points addObject:OISConstant(point)];
+            continue;
+        }
+
+        if ([p kind] != OISTermValue || [p expression] || [p caseFunction] || [p stepFunction] || ![p attribute] ||
+            [[_mapper values] edmTypeOfAttribute:[p attribute]] != ODataEdmGeographyPoint)
+            return [self fail:400 message:[arg description] + @" is not a point: geo.distance takes two"];
+
+        [points addObject:[self pathExpression:p]];
+        [nullables addObjectsFromArray:[p nullables] || []];
+        guard = OISAnd(guard, [p guard]);
+    }
+
+    var t = [[OISTerm alloc] init];
+
+    [t setKind:OISTermValue];
+    [t setExpression:[ODataGeoDistanceExpression expressionForDistanceFrom:points[0] to:points[1]]];
+    [t setComputed:YES];
+    [t setNumber:YES];
+    _readsValues = YES;  // measured over objects read: no store does
+    [t setGuard:guard];
+    [t setNullables:nullables];
+    [t setWireName:[e description]];
+
+    return t;
+}
+
 - (OISTerm)callTerm:(ODataExpression)e
 {
     var name = [e name];
+
+    if (name === @"geo.distance")
+        return [self distanceTerm:e];
 
     if ([e operand] || [e namedArguments] || name.indexOf(@".") >= 0)
         return [self unsupported:@"The function " + name];
@@ -3312,7 +3385,10 @@ var OISSimplified = function(/* CPPredicate */ p)
 // holding an array, its OData.type a Collection(...)) and its $count, the
 // literals typed by the collection's element type: a predicate for memory
 // only (-expressionIsForMemory:...), since no store reads inside a
-// Transformable; type casts (NS.Manager/Budget,
+// Transformable; geo.distance between point attributes
+// (Edm.GeographyPoint) and point literals, in metres, as an
+// ODataGeoDistanceExpression: a value for memory only, since no store
+// measures a great circle; type casts (NS.Manager/Budget,
 // Boss/NS.Manager, Staff/NS.Manager/$count, cast(Boss,NS.Manager)) and
 // isof(NS.Manager), isof(Boss,NS.Manager); year, date, floor, ceiling and
 // round compared with a literal, as a range of their argument (year(d) eq
@@ -3401,8 +3477,9 @@ var OISSimplified = function(/* CPPredicate */ p)
 // Whether what an expression stands for (a $filter's predicate, an
 // $orderby item's value) is evaluated in memory only, over objects read:
 // it reads the elements of a collection of values (any, all or $count of
-// an attribute holding an array), which a store keeps as one archive. One
-// that cannot be built at all is NO: building it says why.
+// an attribute holding an array), which a store keeps as one archive, or
+// measures a distance (geo.distance), which no store does. One that cannot
+// be built at all is NO: building it says why.
 - (BOOL)expressionIsForMemory:(ODataExpression)expression entity:(CPEntityDescription)entity
                       aliases:(CPDictionary)aliases computed:(CPDictionary)computed
 {
@@ -3529,6 +3606,14 @@ var OISSimplified = function(/* CPPredicate */ p)
     {
         var item = items[i],
             t = [build term:[item expression]];
+
+        if (t && [t kind] == OISTermValue && ![t expression] && [t keyPath] && [t attribute] &&
+            [[_mapper values] edmTypeOfAttribute:[t attribute]] == ODataEdmGeographyPoint)
+        {
+            // Points have no order: by how far one is from another, they do.
+            [build fail:400 message:[[item expression] description] + @" is a point, with no order: geo.distance(" + [[item expression] description] + @", a point) has one"];
+            t = nil;
+        }
 
         if (t && ([t kind] != OISTermValue || [t expression] || [t caseFunction] || [t variable] || ![t keyPath] || [t guard]))
         {

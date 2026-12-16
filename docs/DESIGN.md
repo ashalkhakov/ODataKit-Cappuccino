@@ -88,6 +88,7 @@ object is for, and what is not here yet.
 | `ODataSchema` and its types | information holder | What `$metadata` declares: types, sets, keys, navigation, annotations, capabilities, authorizations. | `OISXMLParser` |
 | `ODataPropertyMapper` | service provider | Decides the wire name of an entity, attribute or relationship, an entity's key and set, and whether the model matches the schema. | model, schema, value coder |
 | `ODataValueCoder` | service provider | Turns a Core Data value into its JSON and its URL literal, and back, by Edm type. | schema |
+| `ODataGeographyPoint` | information holder | A point on the Earth (Edm.GeographyPoint): its latitude, longitude and altitude. Reads and writes itself as GeoJSON and as well-known text, and measures the great circle to another. `ODataGeographyPointTransformer` archives one for a Transformable attribute; `ODataGeoDistanceExpression` is `geo.distance` in a predicate or an ordering. | value coder, translator, builder |
 | `ODataPredicateTranslator` | service provider | Turns a `CPPredicate` into a `$filter` expression, or says it cannot. | mapper, expressions |
 | `ODataQueryBuilder` | service provider | Decides the query options and URL of a fetch, a read by key and a relationship. | mapper, translator, `ODataQueryOptions` |
 | `ODataExpression`, `ODataQueryOptions`, `ODataApply` | structurer | The OData URL grammar: parse, hold and write expressions and options. | `OISLexer` |
@@ -161,6 +162,11 @@ kept as `later_test…`.
   of collections of values ask a service: the rows decoded by the coder,
   the filter built and evaluated over them in memory, as the service
   does (`-expressionIsForMemory:…`).
+- `ODataGeographyPointTransformer` is registered as the file is loaded
+  (Objective-J sends no `+load`), and archives with `CPKeyedArchiver`,
+  which has no secure coding: what it unarchives is checked to be points
+  instead. `ODataPredicatePairTest.j` asks the builder what ODataKit's
+  pair test of points asks a service.
 - `ODataOperationCall` is called with a target and an action, which are
   ODataKit's own; its `-invoke:` waits and is not here, and
   `-invokeODataOperation:parameters:error:` takes a `completionHandler:`

@@ -425,6 +425,59 @@
     [self assertText:@"Name eq @name" reads:@"Name eq @name"];
 }
 
+// geo.distance takes its arguments in order, as the canonical function it
+// is, though its name has a dot; a point is a literal of a type of its own.
+- (void)testGeographyPointsAndDistance
+{
+    var error = nil,
+        text = @"geo.distance(Location, geography'SRID=4326;POINT(-122.3321 47.6062)') lt 5000",
+        e = [ODataExpression expressionWithString:text error:@ref(error)];
+
+    [self assertNotNull:e message:[error description]];
+    [self assert:text equals:[e description]];
+
+    var call = [e left];
+
+    [self assert:ODataExpressionCall equals:[call kind]];
+    [self assert:@"geo.distance" equals:[call name]];
+    [self assert:2 equals:[[call arguments] count]];
+    [self assertNull:[call namedArguments]];
+    [self assert:@"Location" equals:[[call arguments][0] description]];
+
+    var point = [call arguments][1];
+
+    [self assert:ODataExpressionLiteral equals:[point kind]];
+    [self assert:@"Edm.GeographyPoint" equals:[point literalType]];
+    [self assert:@"SRID=4326;POINT(-122.3321 47.6062)" equals:[point value]];
+    [self assert:[ODataGeographyPoint pointWithLatitude:47.6062 longitude:-122.3321] equals:[ODataGeographyPoint pointWithWellKnownText:[point value]]];
+
+    // Any other geography is still a literal, of no type this kit has a value for.
+    var line = [ODataExpression expressionWithString:@"geography'SRID=4326;LINESTRING(1 2, 3 4)'" error:@ref(error)];
+
+    [self assert:@"Edm.Geography" equals:[line literalType]];
+
+    // Built: the function by its name, the point by its value.
+    var seattle = [ODataGeographyPoint pointWithLatitude:47.6062 longitude:-122.3321],
+        built = [ODataExpression call:@"geo.distance"
+                            arguments:[[ODataExpression member:@"Location" of:nil error:@ref(error)], [ODataExpression literalWithValue:seattle]]
+                                error:@ref(error)];
+
+    [self assert:@"geo.distance(Location, geography'SRID=4326;POINT(-122.3321 47.6062)')" equals:[built description] message:[error description]];
+    [self assert:@"Edm.GeographyPoint" equals:[[ODataExpression literalWithValue:seattle] literalType]];
+    [self assert:[built description] equals:[[ODataExpression expressionWithString:[built description] error:@ref(error)] description] message:[error description]];
+
+    // In $orderby, the comma inside the call is the call's.
+    var options = [ODataQueryOptions optionsWithQuery:@{ @"$orderby": @"geo.distance(Location, geography'SRID=4326;POINT(-122.3321 47.6062)') desc,Name" }
+                                                error:@ref(error)];
+
+    [self assert:2 equals:[[options orderBy] count] message:[error description]];
+    [self assertTrue:[[[options orderBy] firstObject] descending]];
+    [self assert:[built description] equals:[[[[options orderBy] firstObject] expression] description]];
+
+    // A service's own function still takes its arguments by name.
+    [self assertNotNull:[ODataExpression expressionWithString:@"NS.Near(at=geography'SRID=4326;POINT(1 2)') eq true" error:@ref(error)] message:[error description]];
+}
+
 - (void)testSyntaxErrorsSayWhere
 {
     var bads = [@"UnitPrice gt", @"Name eq 'x')", @"(A eq 1", @"Products/any(x0 x0 eq 1)", @"A eq eq 1", @"Zoo.F(1)"];

@@ -64,6 +64,33 @@ var OISPairAttribute = function(/* CPString */ name, /* int */ type)
 
 // Notes, each with its lists: Transformable attributes holding arrays,
 // their OData.type a Collection(...).
+// Places, each where it is: a Transformable attribute holding an
+// ODataGeographyPoint, kept through its own transformer.
+var OISPairPlacesModel = function()
+{
+    var place = [[CPEntityDescription alloc] init];
+
+    [place setName:@"Place"];
+    [place setManagedObjectClassName:@"CPManagedObject"];
+    [place setUserInfo:@{ ODataUserInfoEntitySet: @"Places" }];
+
+    var identifier = OISPairAttribute(@"id", CPInteger32AttributeType);
+
+    [identifier setUserInfo:@{ @"OData.property": @"PlaceID", @"OData.key": @"YES" }];
+
+    var location = OISPairAttribute(@"location", CPTransformableAttributeType);
+
+    [location setValueTransformerName:ODataGeographyPointTransformerName];
+    [location setUserInfo:@{ ODataUserInfoType: @"Edm.GeographyPoint" }];
+    [place setProperties:[identifier, OISPairAttribute(@"name", CPStringAttributeType), location]];
+
+    var model = [[CPManagedObjectModel alloc] init];
+
+    [model setEntities:[place]];
+
+    return model;
+};
+
 var OISPairNotesModel = function()
 {
     var note = [[CPEntityDescription alloc] init];
@@ -595,6 +622,112 @@ var OISWithoutETags = function(/* id */ json)
 }
 
 #pragma mark Cases
+
+// Points kept by every store and read back whole; geo.distance filters and
+// orders the same over each, since it is measured here.
+// LATER: ODataService, which reads and answers the queries here
+// (testGeographyPointsInTheBuilder asks the builder the same).
+- (void)later_testGeographyPointsInEveryStore
+{
+}
+
+// PORT: ODataKit's testGeographyPointsInEveryStore asks a service; here
+// the builder, as the service does: the filter built and evaluated over
+// the rows the store read, sorted by the order's descriptors, then $top.
+- (void)testGeographyPointsInTheBuilder
+{
+    var seattle = @"geography'SRID=4326;POINT(-122.3321 47.6062)'",
+        expected = @{
+            @"$filter=geo.distance(Location, %@) lt 200000&$orderby=PlaceID": [1, 3],
+            @"$filter=geo.distance(Location, %@) gt 200000 and Name ne 'Sydney'&$orderby=PlaceID": [2],
+            @"$filter=geo.distance(Location, %@) eq null": [4],
+            @"$filter=Location ne null&$orderby=geo.distance(Location, %@) desc": [5, 2, 3, 1],
+            @"$orderby=geo.distance(Location, %@)&$top=3": [4, 1, 3],
+        },
+        storeTypes = [self storeTypes];
+
+    for (var s = 0; s < [storeTypes count]; s++)
+    {
+        var storeType = storeTypes[s],
+            model = OISPairPlacesModel(),
+            place = [[model entitiesByName] objectForKey:@"Place"],
+            builder = [self builderForModel:model],
+            context = [self contextForModel:model storeType:storeType],
+            portland = [ODataGeographyPoint pointWithLatitude:45.5152 longitude:-122.6784 altitude:15];
+
+        [self insert:@"Place" into:context values:@{ @"id": 1, @"name": @"Seattle", @"location": [ODataGeographyPoint pointWithLatitude:47.6062 longitude:-122.3321] }];
+        [self insert:@"Place" into:context values:@{ @"id": 2, @"name": @"Portland", @"location": portland }];
+        [self insert:@"Place" into:context values:@{ @"id": 3, @"name": @"Vancouver", @"location": [ODataGeographyPoint pointWithLatitude:49.2827 longitude:-123.1207] }];
+        [self insert:@"Place" into:context values:@{ @"id": 4, @"name": @"Nowhere" }];
+        [self insert:@"Place" into:context values:@{ @"id": 5, @"name": @"Sydney", @"location": [ODataGeographyPoint pointWithLatitude:-33.8688 longitude:151.2093] }];
+
+        var error = nil;
+
+        [self assertTrue:[context save:@ref(error)] message:storeType + @": " + error];
+        [context reset];
+
+        // From the store, not this context's objects.
+        var fetch = [CPFetchRequest fetchRequestWithEntityName:@"Place"];
+
+        [fetch setPredicate:[CPPredicate predicateWithFormat:@"id == 2"]];
+
+        var two = [[context executeFetchRequest:fetch error:@ref(error)] firstObject];
+
+        [self assert:portland equals:[two valueForKey:@"location"] message:storeType + @": " + error];
+        [self assert:@{ @"type": @"Point", @"coordinates": [-122.6784, 45.5152, 15] }
+              equals:[[_mapper values] JSONForCoreDataValue:[two valueForKey:@"location"] attribute:[[place attributesByName] objectForKey:@"location"]]
+             message:storeType];
+        [context reset];
+
+        var all = [context executeFetchRequest:[CPFetchRequest fetchRequestWithEntityName:@"Place"] error:@ref(error)],
+            formats = [expected allKeys];
+
+        for (var i = 0; i < [formats count]; i++)
+        {
+            var format = formats[i],
+                query = format.split(@"%@").join(seattle),
+                parameters = @{},
+                pairs = query.split(@"&");
+
+            for (var j = 0; j < pairs.length; j++)
+            {
+                var at = pairs[j].indexOf(@"=");
+
+                [parameters setObject:pairs[j].substring(at + 1) forKey:pairs[j].substring(0, at)];
+            }
+
+            var options = [ODataQueryOptions optionsWithQuery:parameters error:@ref(error)];
+
+            [self assertNotNull:options message:query + @": " + error];
+
+            var rows = all;
+
+            if ([options filter])
+            {
+                [self assertTrue:[builder expressionIsForMemory:[options filter] entity:place aliases:nil computed:nil] || [query hasPrefix:@"$filter=Location ne null"] message:query];
+
+                var predicate = [builder predicateForExpression:[options filter] entity:place aliases:nil error:@ref(error)];
+
+                [self assertNotNull:predicate message:query + @": " + error];
+                rows = [rows filteredArrayUsingPredicate:predicate];
+            }
+
+            if ([[options orderBy] count])
+            {
+                var inMemory = NO,
+                    descriptors = [builder sortDescriptorsForOrderBy:[options orderBy] entity:place computed:nil inMemory:@ref(inMemory) error:@ref(error)];
+
+                [self assertNotNull:descriptors message:query + @": " + error];
+                rows = [rows sortedArrayUsingDescriptors:descriptors];
+            }
+
+            if ([options top] != nil)
+                rows = [rows subarrayWithRange:CPMakeRange(0, MIN([options top], [rows count]))];
+
+            [self assert:[expected objectForKey:format] equals:[rows valueForKey:@"id"] message:storeType + @": " + query];
+        }
+    }
+}
 
 - (void)testWhatTheClientWrites
 {

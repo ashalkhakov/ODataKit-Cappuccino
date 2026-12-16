@@ -202,6 +202,153 @@
     [self assert:@"true" equals:[_coder literalForValue:1 attribute:attr]];
 }
 
+#pragma mark - Geography points
+
+- (void)assert:(double)expected near:(double)actual message:(CPString)message
+{
+    [self assertTrue:Math.abs(expected - actual) <= 0.01 message:(message ? message + @": " : @"") + actual + @", not " + expected];
+}
+
+// A value: equal by its coordinates, archived securely, and through its
+// transformer, which a model names with no code to register it.
+- (void)testAPointIsAValue
+{
+    var seattle = [ODataGeographyPoint pointWithLatitude:47.6062 longitude:-122.3321],
+        high = [ODataGeographyPoint pointWithLatitude:47.6062 longitude:-122.3321 altitude:56];
+
+    [self assert:47.6062 equals:[seattle latitude]];
+    [self assert:-122.3321 equals:[seattle longitude]];
+    [self assertNull:[seattle altitude]];
+    [self assert:56 equals:[high altitude]];
+    [self assert:[ODataGeographyPoint pointWithLatitude:47.6062 longitude:-122.3321] equals:seattle];
+    [self assert:[[ODataGeographyPoint pointWithLatitude:47.6062 longitude:-122.3321] hash] equals:[seattle hash]];
+    [self assert:high notEqual:seattle message:@"an altitude tells them apart"];
+    [self assert:[ODataGeographyPoint pointWithLatitude:47.6062 longitude:-122.3322] notEqual:seattle];
+    [self assertFalse:[seattle isEqual:@"SRID=4326;POINT(-122.3321 47.6062)"]];
+    [self assert:seattle equals:[seattle copy]];
+    [self assert:2 equals:[[CPSet setWithObjects:seattle, [ODataGeographyPoint pointWithLatitude:47.6062 longitude:-122.3321], high] count]];
+
+    // PORT: CPKeyedArchiver, which has no secure coding.
+    var points = [seattle, high];
+
+    for (var i = 0; i < [points count]; i++)
+    {
+        var archived = [CPKeyedArchiver archivedDataWithRootObject:points[i]];
+
+        [self assertNotNull:archived];
+        [self assert:points[i] equals:[CPKeyedUnarchiver unarchiveObjectWithData:archived]];
+    }
+
+    var transformer = [CPValueTransformer valueTransformerForName:ODataGeographyPointTransformerName];
+
+    [self assertTrue:[transformer isKindOfClass:[ODataGeographyPointTransformer class]] message:@"found by its name: " + transformer];
+    [self assert:@"ODataGeographyPointTransformer" equals:ODataGeographyPointTransformerName];
+
+    var data = [transformer transformedValue:high];
+
+    [self assertTrue:[data isKindOfClass:[CPData class]]];
+    [self assert:high equals:[transformer reverseTransformedValue:data]];
+    [self assert:[seattle, high] equals:[transformer reverseTransformedValue:[transformer transformedValue:[seattle, high]]] message:@"an array of them too"];
+    [self assertNull:[transformer transformedValue:nil]];
+    [self assertNull:[transformer reverseTransformedValue:[CPKeyedArchiver archivedDataWithRootObject:[CPURL URLWithString:@"http://example.test/"]]]
+             message:@"nothing but points"];
+}
+
+// A GeoJSON Point in a payload, well-known text in a URL: longitude first
+// in both.
+- (void)testAPointInJSONAndInAURL
+{
+    var location = [self attribute:CPTransformableAttributeType edm:@"Edm.GeographyPoint"],
+        portland = [ODataGeographyPoint pointWithLatitude:45.5152 longitude:-122.6784],
+        high = [ODataGeographyPoint pointWithLatitude:45.5152 longitude:-122.6784 altitude:15.5];
+
+    [self assert:ODataEdmGeographyPoint equals:[_coder edmTypeOfAttribute:location]];
+
+    [self assert:@{ @"type": @"Point", @"coordinates": [-122.6784, 45.5152] } equals:[_coder JSONForCoreDataValue:portland attribute:location]];
+    [self assert:@{ @"type": @"Point", @"coordinates": [-122.6784, 45.5152, 15.5] } equals:[_coder JSONForCoreDataValue:high attribute:location]];
+    [self assert:[CPNull null] equals:[_coder JSONForCoreDataValue:nil attribute:location]];
+    [self assert:portland equals:[_coder coreDataValueForJSON:@{ @"type": @"Point", @"coordinates": [-122.6784, 45.5152] } attribute:location]];
+    [self assert:high equals:[_coder coreDataValueForJSON:@{ @"type": @"Point", @"coordinates": [-122.6784, 45.5152, 15.5] } attribute:location]];
+    [self assert:portland equals:[_coder coreDataValueForJSON:@{ @"type": @"Point", @"coordinates": [-122.6784, 45.5152],
+                                                                 @"crs": @{ @"type": @"name", @"properties": @{ @"name": @"EPSG:4326" } } } attribute:location]];
+    [self assert:[CPNull null] equals:[_coder coreDataValueForJSON:[CPNull null] attribute:location]];
+
+    var none = [@"POINT(1 2)", 5, [1, 2], @{ @"type": @"LineString", @"coordinates": [[1, 2], [3, 4]] },
+                @{ @"type": @"Point" }, @{ @"type": @"Point", @"coordinates": [1] }, @{ @"type": @"Point", @"coordinates": [1, 2, 3, 4] },
+                @{ @"type": @"Point", @"coordinates": [@"1", @"2"] }, @{ @"type": @"Point", @"coordinates": [200, 10] },
+                @{ @"type": @"Point", @"coordinates": [10, 95] }, @{ @"type": @"Point", @"coordinates": [YES, NO] },
+                @{ @"type": @"Point", @"coordinates": [1, 2], @"crs": @{ @"type": @"name", @"properties": @{ @"name": @"EPSG:3857" } } }];
+
+    for (var i = 0; i < [none count]; i++)
+        [self assertNull:[_coder coreDataValueForJSON:none[i] attribute:location] message:[none[i] description] + @" is no point"];
+
+    [self assert:@"geography'SRID=4326;POINT(-122.6784 45.5152)'" equals:[_coder literalForValue:portland attribute:location]];
+    [self assert:@"geography'SRID=4326;POINT(-122.6784 45.5152 15.5)'" equals:[_coder literalForValue:high attribute:nil] message:@"typed by its class"];
+    [self assert:@"SRID=4326;POINT(-122.6784 45.5152)" equals:[portland wellKnownText]];
+    [self assert:@"SRID=4326;POINT(0 0)" equals:[[ODataGeographyPoint pointWithLatitude:0 longitude:-0.0] wellKnownText]];
+    [self assert:@"SRID=4326;POINT(100 0.0000001)" equals:[[ODataGeographyPoint pointWithLatitude:1e-7 longitude:100] wellKnownText] message:@"no exponent"];
+
+    var read = @{ @"SRID=4326;POINT(-122.6784 45.5152)": portland, @"srid=4326;point(-122.6784 45.5152)": portland,
+                  @"POINT(-122.6784 45.5152)": portland, @"SRID=4326;POINT (-122.6784  45.5152 15.5)": high,
+                  @"SRID=4326;POINT Z(-122.6784 45.5152 15.5)": high },
+        texts = [read allKeys];
+
+    for (var i = 0; i < [texts count]; i++)
+        [self assert:[read objectForKey:texts[i]] equals:[ODataGeographyPoint pointWithWellKnownText:texts[i]] message:texts[i]];
+
+    var bad = [@"", @"POINT", @"POINT()", @"POINT(1)", @"POINT(1 2 3 4)", @"POINT(1, 2)", @"SRID=3857;POINT(1 2)", @"POINT(200 10)",
+               @"POINT(10 95)", @"LINESTRING(1 2, 3 4)", @"POINT(1 2) x", @"SRID=4326 POINT(1 2)"];
+
+    for (var i = 0; i < [bad count]; i++)
+        [self assertNull:[ODataGeographyPoint pointWithWellKnownText:bad[i]] message:bad[i] + @" is no point"];
+
+    [self assert:portland equals:[ODataGeographyPoint pointWithWellKnownText:[portland wellKnownText]] message:@"round trip"];
+
+    // An array of them, as any collection.
+    var route = [self attribute:CPTransformableAttributeType edm:@"Collection(Edm.GeographyPoint)"],
+        json = [@{ @"type": @"Point", @"coordinates": [-122.6784, 45.5152] }, @{ @"type": @"Point", @"coordinates": [-122.6784, 45.5152, 15.5] }];
+
+    [self assert:[portland, high] equals:[_coder coreDataValueForJSON:json attribute:route]];
+    [self assert:json equals:[_coder JSONForCoreDataValue:[portland, high] attribute:route]];
+}
+
+// The great circle, in metres, on a sphere of the Earth's mean radius.
+- (void)testDistanceIsTheGreatCircle
+{
+    var origin = [ODataGeographyPoint pointWithLatitude:0 longitude:0];
+
+    [self assert:0 equals:[origin distanceToPoint:origin]];
+    [self assert:111195.08 near:[origin distanceToPoint:[ODataGeographyPoint pointWithLatitude:0 longitude:1]] message:@"a degree of the equator"];
+    [self assert:10007557.22 near:[origin distanceToPoint:[ODataGeographyPoint pointWithLatitude:90 longitude:0]] message:@"to the pole"];
+    [self assert:20015114.44 near:[origin distanceToPoint:[ODataGeographyPoint pointWithLatitude:0 longitude:180]] message:@"half way round"];
+
+    var seattle = [ODataGeographyPoint pointWithLatitude:47.6062 longitude:-122.3321],
+        portland = [ODataGeographyPoint pointWithLatitude:45.5152 longitude:-122.6784 altitude:15];
+
+    [self assert:234010.84 near:[seattle distanceToPoint:portland] message:nil];
+    [self assert:234010.84 near:[portland distanceToPoint:seattle] message:@"either way; the altitude takes no part"];
+    [self assert:109505.74 near:[[ODataGeographyPoint pointWithLatitude:10 longitude:179.5] distanceToPoint:[ODataGeographyPoint pointWithLatitude:10 longitude:-179.5]]
+         message:@"across the date line, the short way"];
+
+    // As an expression: a number, nil where there is no point.
+    var distance = [ODataGeoDistanceExpression expressionForDistanceFromKeyPath:@"location" toPoint:seattle];
+
+    [self assert:234010.84 near:[[distance expressionValueWithObject:@{ @"location": portland } context:nil] doubleValue] message:nil];
+    [self assertNull:[distance expressionValueWithObject:@{ @"location": [CPNull null] } context:nil]];
+    [self assertNull:[distance expressionValueWithObject:@{} context:nil]];
+    [self assert:[ODataGeoDistanceExpression expressionForDistanceFromKeyPath:@"location" toPoint:seattle] equals:distance];
+
+    var places = [@{ @"name": @"Portland", @"location": portland }, @{ @"name": @"Seattle", @"location": seattle }, @{ @"name": @"Nowhere" }],
+        near = [CPComparisonPredicate predicateWithLeftExpression:distance rightExpression:[CPExpression expressionForConstantValue:1000]
+                                                         modifier:CPDirectPredicateModifier type:CPLessThanPredicateOperatorType options:0];
+
+    [self assert:[@"Seattle"] equals:[[places filteredArrayUsingPredicate:near] valueForKey:@"name"]];
+
+    var archived = [CPKeyedArchiver archivedDataWithRootObject:distance];
+
+    [self assert:distance equals:[CPKeyedUnarchiver unarchiveObjectWithData:archived]];
+}
+
 #pragma mark - Everything else
 
 - (void)testDurationIsSecondsInADouble

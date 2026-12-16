@@ -25,6 +25,11 @@
 // CPDate for an Edm.Date, a CPDecimalNumber for an Edm.Decimal, an
 // enumeration's member names; null stays CPNull.
 //
+// A point on the Earth (Edm.GeographyPoint) is a Transformable attribute
+// too, holding an ODataGeographyPoint (ODataGeographyPoint.j), with
+// ODataGeographyPointTransformer for its value transformer: a GeoJSON
+// Point in a payload, geography'SRID=4326;POINT(lon lat)' in a URL.
+//
 // JSON here is what ODataKit's is: a CPDictionary, a CPArray, a string, a
 // number, a boolean or CPNull, not JavaScript's own objects. OISJSONValue()
 // reads a text into that and OISJSONText() writes it.
@@ -40,6 +45,7 @@
 @import <CoreData/CoreData.j>
 
 @import "ODataSchema.j"
+@import "ODataGeographyPoint.j"
 
 ODataUserInfoType = @"OData.type";  // e.g. @"Edm.Date"
 
@@ -63,6 +69,8 @@ ODataEdmComplex = 14;         // a schema complex type: a CPDictionary
 ODataEdmCollection = 15;      // Collection(...): a CPArray
 ODataEdmJSON = 16;            // Org.OData.JSON.V1.JSON or Edm.Untyped: any JSON value, kept as it is
                               // (a Transformable attribute) or as its text (a String one)
+ODataEdmGeographyPoint = 17;  // Edm.GeographyPoint: an ODataGeographyPoint (a Transformable attribute
+                              // with ODataGeographyPointTransformer), a GeoJSON Point in JSON
 
 #pragma mark - Calendar arithmetic
 
@@ -581,7 +589,8 @@ var OISEdmTypeNamed = function(/* CPString */ declared)
             "Edm.Guid": ODataEdmGuid,
             "Edm.Binary": ODataEdmBinary,
             "Org.OData.JSON.V1.JSON": ODataEdmJSON, "JSON.JSON": ODataEdmJSON,
-            "Edm.Untyped": ODataEdmJSON
+            "Edm.Untyped": ODataEdmJSON,
+            "Edm.GeographyPoint": ODataEdmGeographyPoint
         };
     }
 
@@ -925,6 +934,9 @@ var OISEdmTypeOfValue = function(value)
 
     if ([value isKindOfClass:[CPDictionary class]])
         return ODataEdmComplex;
+
+    if ([value isKindOfClass:[ODataGeographyPoint class]])
+        return ODataEdmGeographyPoint;
 
     if ([value isKindOfClass:[CPArray class]] || [value isKindOfClass:[CPSet class]] || [value isKindOfClass:[CPOrderedSet class]])
         return ODataEdmCollection;
@@ -1291,7 +1303,10 @@ var OISAnnotatedTypeName = function(annotation)
                 var property = type ? [[self schema] property:key ofComplexType:type] : nil,
                     // A member the schema does not declare (an open type's) is kept as
                     // it came.
-                    decoded = property ? [self valueForJSON:member typeName:[property type]] : member;
+                    // A point inside a complex value stays the GeoJSON it came as: the
+                    // dictionary is archived as a property list, which a point is not.
+                    typed = property && [self edmTypeNamed:OISElementType([property type]) || [property type]] != ODataEdmGeographyPoint,
+                    decoded = typed ? [self valueForJSON:member typeName:[property type]] : member;
 
                 if (decoded != nil)
                     [value setObject:decoded forKey:key];
@@ -1321,6 +1336,10 @@ var OISAnnotatedTypeName = function(annotation)
             }
 
             return values;
+
+        case ODataEdmGeographyPoint:
+            // A GeoJSON Point, or no value: what is none is refused.
+            return [ODataGeographyPoint pointWithJSON:json];
 
         case ODataEdmUnknown:
             return json;
@@ -1473,6 +1492,9 @@ var OISAnnotatedTypeName = function(annotation)
                 [json addObject:[self JSONForValue:items[i] typeName:element]];
 
             return json;
+
+        case ODataEdmGeographyPoint:
+            return [value isKindOfClass:[ODataGeographyPoint class]] ? [value JSONValue] : value;
 
         case ODataEdmUnknown:
             return value;
@@ -1678,6 +1700,12 @@ var OISAnnotatedTypeName = function(annotation)
 
             if (text !== nil)
                 return text;
+
+            break;
+
+        case ODataEdmGeographyPoint:
+            if ([value isKindOfClass:[ODataGeographyPoint class]])
+                return [value URLLiteral];
 
             break;
 

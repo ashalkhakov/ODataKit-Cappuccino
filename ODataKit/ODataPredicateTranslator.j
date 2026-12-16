@@ -18,6 +18,7 @@
 @import "ODataHierarchyPredicate.j"
 @import "ODataQuery.j"
 @import "ODataFunctionExpression.j"
+@import "ODataGeographyPoint.j"
 
 @class ODataSchema
 
@@ -980,6 +981,15 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
 
     if ([expression isKindOfClass:[ODataFunctionExpression class]])
         return [self translateODataFunction:expression type:nil attribute:nil error:error];
+
+    // geo.distance(Location, geography'SRID=4326;POINT(lon lat)'): metres.
+    if ([expression isKindOfClass:[ODataGeoDistanceExpression class]])
+    {
+        var from = [self expressionForValue:[expression from] error:error],
+            to = from ? [self expressionForValue:[expression to] error:error] : nil;
+
+        return to ? [ODataExpression call:@"geo.distance" arguments:[from, to] error:error] : nil;
+    }
 
     var name = [expression function],
         args = [expression arguments] || [];
