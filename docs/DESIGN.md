@@ -221,12 +221,6 @@ around, and the mark goes with the fix:
   `-isEqual:` in the fork, but keep their `UID`s, which is what a `CPSet`
   keeps its members by: it still counts them as two
   (`OISCountDistinct`).
-- An `IN` whose list holds Booleans is never true
-  (`-[CPArray containsObject:]` of `YES` or `NO`), so the form
-  `ODataStorePredicate` gives of a test that a Boolean element is there
-  (`IN {NO, YES}`) selects nothing here. Nothing here evaluates such a
-  form but its test (`ODataStorePredicateTest.j`), which leaves those out.
-  Not fixed in the fork yet.
 - A predicate's format writes nil as `null`, where Cocoa writes `nil`.
 - The compiler writes `(a ? b : c) ? d : e` as `a ? b : (c ? d : e)`, and
   a trailing `//` comment on an ivar line with `@accessors` can stop a

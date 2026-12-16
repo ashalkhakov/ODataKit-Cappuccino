@@ -162,13 +162,6 @@ var OISCompositeNamed = function(/* CPString */ name, /* CPArray */ elements)
 
             [self assertFalse:[ODataStorePredicate predicateReadsInsideValues:stored] message:[stored description]];
 
-            // CAPPUCCINO: an IN whose list holds Booleans is never true
-            // (-[CPArray containsObject:] of YES or NO), and a Boolean
-            // element is there where it is IN {NO, YES}: such a form is not
-            // evaluated here.
-            if (filter.indexOf(@"Flags/") >= 0 && [stored predicateFormat].indexOf(@" IN ") >= 0)
-                continue;
-
             // ALL over a null element raises on Apple: the stores' alone to evaluate.
             var all = [stored predicateFormat].indexOf(@"ALL ") >= 0,
                 count = all ? [rows count] - 2 : [rows count];
