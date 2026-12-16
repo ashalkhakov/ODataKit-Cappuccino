@@ -24,6 +24,7 @@
 @import "ODataFunctionExpression.j"
 @import "ODataPredicateTranslator.j"
 @import "ODataPredicateBuilder.j"
+@import "ODataStorePredicate.j"
 @import "ODataQueryBuilder.j"
 @import "ODataModelBuilder.j"
 @import "ODataHistory.j"

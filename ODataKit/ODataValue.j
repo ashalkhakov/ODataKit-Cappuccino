@@ -28,7 +28,10 @@
 // A point on the Earth (Edm.GeographyPoint) is a Transformable attribute
 // too, holding an ODataGeographyPoint (ODataGeographyPoint.j), with
 // ODataGeographyPointTransformer for its value transformer: a GeoJSON
-// Point in a payload, geography'SRID=4326;POINT(lon lat)' in a URL.
+// Point in a payload, geography'SRID=4326;POINT(lon lat)' in a URL. Or a
+// composite attribute marked so, holding the point's coordinates as a
+// CPDictionary: latitude, longitude and, where it has the element,
+// altitude.
 //
 // JSON here is what ODataKit's is: a CPDictionary, a CPArray, a string, a
 // number, a boolean or CPNull, not JavaScript's own objects. OISJSONValue()
@@ -70,7 +73,8 @@ ODataEdmCollection = 15;      // Collection(...): a CPArray
 ODataEdmJSON = 16;            // Org.OData.JSON.V1.JSON or Edm.Untyped: any JSON value, kept as it is
                               // (a Transformable attribute) or as its text (a String one)
 ODataEdmGeographyPoint = 17;  // Edm.GeographyPoint: an ODataGeographyPoint (a Transformable attribute
-                              // with ODataGeographyPointTransformer), a GeoJSON Point in JSON
+                              // with ODataGeographyPointTransformer) or its coordinates (a composite one),
+                              // a GeoJSON Point in JSON
 
 #pragma mark - Calendar arithmetic
 
@@ -1072,7 +1076,9 @@ var OISAnnotatedTypeName = function(annotation)
     // value of its element type is, and is one: a number among
     // Collection(Edm.String)'s, or a date that is none, makes the whole
     // collection no value (nil), where otherwise the number is taken as its
-    // text and the date left out as null. A service's coder checks what it is
+    // text and the date left out as null. A point with an altitude is none for
+    // a composite attribute with no element to keep it in, where otherwise the
+    // altitude is left out. A service's coder checks what it is
     // sent; a client's, NO (the default), reads what it is given.
     BOOL        _checksElements @accessors(property=checksElements);
 
@@ -1365,8 +1371,26 @@ var OISAnnotatedTypeName = function(annotation)
         return text != nil ? text : [CPNull null];
     }
 
-    return [self decode:json edm:[self edmTypeOfAttribute:attribute] typeName:[self codingTypeNameOfAttribute:attribute]
-          enumAsInteger:OISIsIntegerAttribute(attribute) asUUID:[attribute attributeType] == CPUUIDAttributeType];
+    var value = [self decode:json edm:[self edmTypeOfAttribute:attribute] typeName:[self codingTypeNameOfAttribute:attribute]
+               enumAsInteger:OISIsIntegerAttribute(attribute) asUUID:[attribute attributeType] == CPUUIDAttributeType];
+
+    if (![value isKindOfClass:[ODataGeographyPoint class]] || ![ODataGeographyPoint isKeptInCompositeAttribute:attribute])
+        return value;
+
+    // A point kept as its coordinates. Without an element for the altitude,
+    // one is refused where values are checked (a service's write would lose
+    // it and say nothing), and left out elsewhere.
+    var coordinates = [value coordinates];
+
+    if ([coordinates objectForKey:@"altitude"] != nil && ![ODataGeographyPoint altitudeIsKeptInCompositeAttribute:attribute])
+    {
+        if ([self checksElements])
+            return nil;
+
+        [coordinates removeObjectForKey:@"altitude"];
+    }
+
+    return coordinates;
 }
 
 // The same, for a value of a named type rather than an attribute's: a
@@ -1494,6 +1518,16 @@ var OISAnnotatedTypeName = function(annotation)
             return json;
 
         case ODataEdmGeographyPoint:
+            // A composite attribute's: its coordinates (GeoJSON, inside a complex
+            // value, is written as it is).
+            if ([value isKindOfClass:[CPDictionary class]] && [value objectForKey:@"coordinates"] == nil)
+            {
+                value = [ODataGeographyPoint pointWithCoordinates:value];
+
+                if (!value)
+                    return [CPNull null];
+            }
+
             return [value isKindOfClass:[ODataGeographyPoint class]] ? [value JSONValue] : value;
 
         case ODataEdmUnknown:
@@ -1704,6 +1738,12 @@ var OISAnnotatedTypeName = function(annotation)
             break;
 
         case ODataEdmGeographyPoint:
+            if ([value isKindOfClass:[CPDictionary class]])
+                value = [ODataGeographyPoint pointWithCoordinates:value];
+
+            if (!value)
+                return @"null";
+
             if ([value isKindOfClass:[ODataGeographyPoint class]])
                 return [value URLLiteral];
 

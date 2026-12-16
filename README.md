@@ -87,7 +87,8 @@ Scripts/live-check.sh     # posts, fetches, changes and deletes a category and t
 
 See [docs/DESIGN.md](docs/DESIGN.md). In short: the store (fetch, faults,
 relationships, save, conflicts), the client and transport, the schema
-reader (CSDL in XML and in JSON), values, the property mapper, the
+reader (CSDL in XML and in JSON), values (collections of them, and
+points on the Earth with `geo.distance`), the property mapper, the
 predicate translator and its other half, the predicate builder (a `$filter`
 read back into a predicate), regular expressions, the query builder, and a
 model made from a schema; a save is one `$batch` change set. The store
@@ -96,7 +97,8 @@ where the service has none), computes (`$compute`), keeps an open type's
 dynamic properties, transfers streams and media entities
 (`ODataStreamTransfer`), and reads what changed at the service (delta
 links); it does batch updates and deletes (`-executeRequest:completionHandler:`), and keeps Core Data's persistent history of its saves and of
-the service's changes. Not yet: serving requests, operation calls,
+the service's changes. A service's functions and actions are called from
+the store's context (`ODataOperationCall`). Not yet: serving requests,
 tracing.
 
 ## Licence

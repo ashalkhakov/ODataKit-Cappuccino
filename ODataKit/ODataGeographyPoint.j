@@ -22,6 +22,15 @@
 //
 //   [place setValue:[ODataGeographyPoint pointWithLatitude:47.6 longitude:-122.3] forKey:@"location"];
 //
+// Or a composite attribute (macOS 14, FreeCoreData) marked so
+// holds one, as its coordinates: elements latitude and longitude, each a
+// Double or a Float, and altitude if the points have one:
+//
+//   [place setValue:[[ODataGeographyPoint pointWithLatitude:47.6 longitude:-122.3] coordinates] forKey:@"location"];
+//
+// Each is then a column of its own: FreeCoreData's SQL stores measure
+// geo.distance over them, where an archive is read to be measured.
+//
 // In a payload it is a GeoJSON Point (RFC 7946; JSON Format section 7.1),
 // longitude first:
 //
@@ -36,6 +45,7 @@
 // unarchives property-list classes only, and this is none.
 
 @import <Foundation/Foundation.j>
+@import <CoreData/CoreData.j>
 
 // The value transformer of an attribute that holds a point (or a CPArray
 // of points): to CPData by keyed archiving, and back. A class of this name
@@ -294,6 +304,79 @@ var OISWKTScanner = function(/* CPString */ text)
     return @{ @"type": @"Point", @"coordinates": coordinates };
 }
 
+#pragma mark Coordinates, as a composite attribute keeps them
+
+// The composite attribute's elements by name: none for another attribute.
+// By number and by key, as neither is in every Core Data this builds on.
+var OISElementsOf = function(/* CPAttributeDescription */ attribute)
+{
+    var composite = 2100;  // CPCompositeAttributeType
+
+    if (attribute == nil || ![attribute isKindOfClass:[CPAttributeDescription class]] || [attribute attributeType] != composite)
+        return nil;
+
+    if (![attribute respondsToSelector:@selector(elements)])
+        return nil;
+
+    var elements = @{},
+        all = [attribute valueForKey:@"elements"];
+
+    for (var i = 0; i < [all count]; i++)
+        [elements setObject:all[i] forKey:[all[i] name]];
+
+    return elements;
+};
+
+var OISIsReal = function(/* CPAttributeDescription */ attribute)
+{
+    return attribute != nil && ([attribute attributeType] == CPDoubleAttributeType || [attribute attributeType] == CPFloatAttributeType);
+};
+
+// Whether the attribute is a composite with such a latitude and
+// longitude; and whether it has an altitude too.
++ (BOOL)isKeptInCompositeAttribute:(CPAttributeDescription)attribute
+{
+    var elements = OISElementsOf(attribute);
+
+    return OISIsReal([elements objectForKey:@"latitude"]) && OISIsReal([elements objectForKey:@"longitude"]);
+}
+
++ (BOOL)altitudeIsKeptInCompositeAttribute:(CPAttributeDescription)attribute
+{
+    return [OISElementsOf(attribute) objectForKey:@"altitude"] != nil;
+}
+
+// What a composite attribute holds of it: latitude, longitude, and
+// altitude when there is one. From such a dictionary, nil where a latitude
+// or a longitude is missing or out of its range.
++ (id)pointWithCoordinates:(CPDictionary)coordinates
+{
+    if (coordinates == nil || ![coordinates isKindOfClass:[CPDictionary class]])
+        return nil;
+
+    var latitude = [coordinates objectForKey:@"latitude"],
+        longitude = [coordinates objectForKey:@"longitude"],
+        altitude = [coordinates objectForKey:@"altitude"];
+
+    if (!OISIsNumber(latitude) || !OISIsNumber(longitude))
+        return nil;
+
+    if (![self hasLatitude:[latitude doubleValue] longitude:[longitude doubleValue]])
+        return nil;
+
+    return [[self alloc] initWithLatitude:[latitude doubleValue] longitude:[longitude doubleValue] altitude:OISIsNumber(altitude) ? altitude : nil];
+}
+
+- (CPDictionary)coordinates
+{
+    var coordinates = @{ @"latitude": _latitude, @"longitude": _longitude };
+
+    if (_altitude != nil)
+        [coordinates setObject:_altitude forKey:@"altitude"];
+
+    return coordinates;
+}
+
 #pragma mark Well-known text
 
 // Well-known text, as inside a URL literal's quotes:
@@ -437,8 +520,9 @@ var OISWKTScanner = function(/* CPString */ text)
 // ODataIncrementalStore writes it into $filter and $orderby; the service's
 // predicate builder makes one of a geo.distance it is asked. Evaluated in
 // memory, as by -[CPArray filteredArrayUsingPredicate:], it measures
-// (-[ODataGeographyPoint distanceToPoint:]). No store evaluates it: a
-// fetch request of another store that carries one is refused by that store.
+// (-[ODataGeographyPoint distanceToPoint:]). No store evaluates it as it
+// is: a fetch request of another store that carries one is refused by that
+// store. ODataStorePredicate says it as FreeCoreData's SQL stores take it.
 @implementation ODataGeoDistanceExpression : CPExpression
 {
     CPExpression _from @accessors(readonly, property=from);
@@ -545,15 +629,23 @@ var OISWKTScanner = function(/* CPString */ text)
     return [self description];
 }
 
+// An end's point: a point, or the coordinates a composite attribute keeps.
+- (ODataGeographyPoint)pointAt:(CPExpression)end object:(id)object context:(CPMutableDictionary)context
+{
+    var value = [end expressionValueWithObject:object context:context];
+
+    if ([value isKindOfClass:[ODataGeographyPoint class]])
+        return value;
+
+    return [ODataGeographyPoint pointWithCoordinates:value];
+}
+
 - (id)expressionValueWithObject:(id)object context:(CPMutableDictionary)context
 {
-    var from = [_from expressionValueWithObject:object context:context],
-        to = [_to expressionValueWithObject:object context:context];
+    var from = [self pointAt:_from object:object context:context],
+        to = [self pointAt:_to object:object context:context];
 
-    if (![from isKindOfClass:[ODataGeographyPoint class]] || ![to isKindOfClass:[ODataGeographyPoint class]])
-        return nil;
-
-    return [from distanceToPoint:to];
+    return from && to ? [from distanceToPoint:to] : nil;
 }
 
 @end

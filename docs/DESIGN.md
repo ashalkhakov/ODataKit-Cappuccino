@@ -93,6 +93,7 @@ object is for, and what is not here yet.
 | `ODataQueryBuilder` | service provider | Decides the query options and URL of a fetch, a read by key and a relationship. | mapper, translator, `ODataQueryOptions` |
 | `ODataExpression`, `ODataQueryOptions`, `ODataApply` | structurer | The OData URL grammar: parse, hold and write expressions and options. | `OISLexer` |
 | `ODataPredicateBuilder` | service provider | Turns a parsed `$filter` into a `CPPredicate` and a `$orderby` into sort descriptors, or says why not (400, 501): the translator's other half. | mapper, expressions, `ODataRegex` |
+| `ODataStorePredicate` | service provider | Says a predicate the builder made, over a collection of values or a distance, in the forms FreeCoreData's SQL stores take, or that it has none. | builder, `OISValuesExpression`, `ODataGeographyPoint` |
 | `ODataRegex` | structurer | A regular expression as a tree: read from and written in ECMAScript's syntax (`matchesPattern`), MATCHES' and LIKE's. Decides what one dialect cannot say of another's. | translator, builder |
 | `ODataFunctionExpression`, `ODataTheseExpression`, `ODataSortDescriptor` | information holder | A service's function in a predicate or an ordering, `$these`, and an ordering by an expression: what the translator and the query builder write. | translator, query builder |
 | `ODataCSDL` | service provider | Turns `$metadata` in CSDL JSON into CSDL XML and back, so the schema reads one. | `OISXML`, schema |
@@ -167,6 +168,11 @@ kept as `later_test…`.
   which has no secure coding: what it unarchives is checked to be points
   instead. `ODataPredicatePairTest.j` asks the builder what ODataKit's
   pair test of points asks a service.
+- `ODataStorePredicate` is here though FreeCoreData for Cappuccino's
+  stores answer every predicate in memory and need none of it: a page may
+  hand a filter on to a store that does, and ODataKit's changes to it
+  carry over. `OISValuesExpression`, which it shares with the builder, is
+  a file of its own, where ODataKit has a private header.
 - `ODataOperationCall` is called with a target and an action, which are
   ODataKit's own; its `-invoke:` waits and is not here, and
   `-invokeODataOperation:parameters:error:` takes a `completionHandler:`
@@ -215,6 +221,13 @@ around, and the mark goes with the fix:
   `-isEqual:` in the fork, but keep their `UID`s, which is what a `CPSet`
   keeps its members by: it still counts them as two
   (`OISCountDistinct`).
+- An `IN` whose list holds Booleans is never true
+  (`-[CPArray containsObject:]` of `YES` or `NO`), so the form
+  `ODataStorePredicate` gives of a test that a Boolean element is there
+  (`IN {NO, YES}`) selects nothing here. Nothing here evaluates such a
+  form but its test (`ODataStorePredicateTest.j`), which leaves those out.
+  Not fixed in the fork yet.
+- A predicate's format writes nil as `null`, where Cocoa writes `nil`.
 - The compiler writes `(a ? b : c) ? d : e` as `a ? b : (c ? d : e)`, and
   a trailing `//` comment on an ivar line with `@accessors` can stop a
   file loading.
