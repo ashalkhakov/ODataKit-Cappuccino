@@ -28,3 +28,4 @@
 @import "ODataHistory.j"
 @import "ODataIncrementalStore.j"
 @import "ODataStreamTransfer.j"
+@import "ODataOperationCall.j"

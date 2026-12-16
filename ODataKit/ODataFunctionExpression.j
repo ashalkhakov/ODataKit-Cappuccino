@@ -145,9 +145,9 @@
 
 - (id)expressionValueWithObject:(id)object context:(CPDictionary)context
 {
-    // LATER: operation calls (ODataOperationCall's -invokeODataOperation:parameters:error:,
-    // which waits for the service): the function on the object, and the
-    // result key path's value in what it answers.
+    // LATER: the function called on the object (ODataOperationCall.j), and
+    // the result key path's value in what it answers. ODataKit waits for
+    // the service here; nothing can in a browser.
     return nil;
 }
 

@@ -79,6 +79,7 @@ object is for, and what is not here yet.
 | `ODataIncrementalStore` | coordinator | Knows the rows, members, ETags, edit links and streams it has read, what the service does not serve of each object, and each tracked set's rows and delta link. Decides the order of a save's requests, whether a batch update or delete is one request (`$filter(@f)/$each`) or one for each object, what a failure means (a 412 or 404 is a save conflict), what the service's Capabilities let it send and what is then done here (sorting, paging, counting, grouping, computing), and what a save may not send (`Validation.*`). Prepares fetches, rows, relationships and saves, then answers Core Data from what it read; posts the service's `Core.Messages` as a notification; reads what changed at the service. | client, mapper, query builder, schema, `ODataAggregation` |
 | `ODataHistoryLog` | structurer | Knows the store's transactions, in order, and the number of the last. Makes a transaction of the changes it is given (`ODataHistoryTransaction`, its `ODataHistoryChange`s and `ODataHistoryToken`: information holders). Decides which transactions a history request's anchor selects, answers them as the request's result type asks, and forgets those a purge names. | store, the port's history request |
 | `ODataStreamTransfer` | service provider | One download, upload or removal of an object's stream, or a new media entity made by its stream; tells its target when it is done, with the bytes, the content type, the media ETag or the error. | store |
+| `ODataOperationCall` | service provider | One call of a service's action or function, on an object, an entity's collection or the service. Finds the operation in the schema, decides where it is called and how its parameters are written, and turns what it returns into objects of the context or values; tells its target when it is done, with the result or the error. | store, schema, mapper, client |
 | `ODataClient` | service provider | Sends a request with the configuration's headers and reports the response or the error to a target. Decides what is sent again: without `$expand` casts after a 400 or 501, a repeatable request that got no answer, and with refreshed credentials after a 401. Sends requests as one change set of a `$batch`, multipart or JSON, and reports a response a request, or the error of the one that failed. Makes a JSON request with its ETag. | configuration, transport, `ODataExchange`, `ODataBatchPart` |
 | `ODataBatchPart` | information holder | One HTTP message of a batch: a request or a response, its headers, body and Content-ID. `ODataBatch.j`'s functions write and read the bodies. | client |
 | `ODataExchange` | information holder | One request and what came of it; tells its target once. | transport, client |
@@ -106,9 +107,9 @@ of its objects does what.
 Marked `// LATER: <what>` where it would be, and tests that need it are
 kept as `later_test…`.
 
-- Operation calls (`ODataOperationCall`): an `ODataFunctionExpression`
-  is written into `$filter` and `$orderby`, but evaluated in memory it has
-  no value, where ODataKit's calls the function. `ODataClassWriter`
+- Functions evaluated in memory: an `ODataFunctionExpression` is written
+  into `$filter` and `$orderby`, but evaluated here it has no value, where
+  ODataKit's calls the function and waits. `ODataClassWriter`
   (classes for a model's entities, with their operations as methods), and
   `+[ODataModelBuilder writeModel:toPackage:]`: a page has no files.
 - In the store: tracing (OTelKit's spans, here and in the client) and
@@ -156,6 +157,10 @@ kept as `later_test…`.
   `ODataServiceTests.m` cases asked of a service written down in the test
   (`Tests/ODataStoreFeaturesTest.j`, `Tests/OISScriptedTransport.j`), there
   being no `ODataService` here to ask.
+- `ODataOperationCall` is called with a target and an action, which are
+  ODataKit's own; its `-invoke:` waits and is not here, and
+  `-invokeODataOperation:parameters:error:` takes a `completionHandler:`
+  in place of the error.
 - The client's methods that wait in ODataKit (`-JSONAtURL:error:`,
   `-sendJSONMethod:…`, `-metadataWithError:`, the store's
   `+modelForServiceAtURL:options:error:`) take a `completionHandler:`
