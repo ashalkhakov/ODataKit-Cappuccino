@@ -12,9 +12,8 @@
 // The Zoo service's model is the one its $metadata describes, as a
 // dynamic client's would be.
 //
-// LATER: operation calls (ODataOperationCall), which the rest of
-// ODataOperationTests.m is of, and with them
-// -testAFunctionEvaluatedInMemoryCallsTheService.
+// LATER: -testAFunctionEvaluatedInMemoryCallsTheService: it waits. (The
+// rest of ODataOperationTests.m, operation calls, is ODataOperationTest.j.)
 
 @import <Foundation/Foundation.j>
 @import <OJUnit/OJTestCase.j>

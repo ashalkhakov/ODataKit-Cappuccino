@@ -13,6 +13,7 @@
 @import "ODataValue.j"
 @import "ODataSchema.j"
 @import "ODataExpression.j"
+@import "ODataGeographyPoint.j"
 @import "ODataRegex.j"
 
 
@@ -131,11 +132,17 @@ var OISViolation = function(object, key, message)
 
 // Whether an attribute of this Core Data type can hold a property of this
 // Edm type.
-var OISCanHold = function(core, edm, schema)
+var OISCanHold = function(attribute, edm, schema)
 {
+    var core = [attribute attributeType];
+
     // Complex values and collections: a CPDictionary or a CPArray.
     if ([edm hasPrefix:@"Collection("] || [schema complexTypeNamed:edm])
         return core == CPTransformableAttributeType;
+
+    // A point on the Earth: an ODataGeographyPoint, or its coordinates.
+    if (edm === @"Edm.GeographyPoint")
+        return core == CPTransformableAttributeType || [ODataGeographyPoint isKeptInCompositeAttribute:attribute];
 
     if ([schema enumTypeNamed:edm])
     {
@@ -1307,7 +1314,7 @@ var OISAddNameProblems = function(entities, problems)
                 [problems addObject:[CPString stringWithFormat:@"%@.%@: no property %@ in %@", [entity name], name, wire, [type qualifiedName]]];
             }
             else if (![[[attr userInfo] objectForKey:ODataUserInfoType] isKindOfClass:[CPString class]] &&
-                     !OISCanHold([attr attributeType], [property type], [self schema]))
+                     !OISCanHold(attr, [property type], [self schema]))
             {
                 [problems addObject:[CPString stringWithFormat:@"%@.%@: %@ is %@, which this attribute cannot hold",
                                                                [entity name], name, wire, [property type]]];

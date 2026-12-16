@@ -79,6 +79,7 @@ object is for, and what is not here yet.
 | `ODataIncrementalStore` | coordinator | Knows the rows, members, ETags, edit links and streams it has read, what the service does not serve of each object, and each tracked set's rows and delta link. Decides the order of a save's requests, whether a batch update or delete is one request (`$filter(@f)/$each`) or one for each object, what a failure means (a 412 or 404 is a save conflict), what the service's Capabilities let it send and what is then done here (sorting, paging, counting, grouping, computing), and what a save may not send (`Validation.*`). Prepares fetches, rows, relationships and saves, then answers Core Data from what it read; posts the service's `Core.Messages` as a notification; reads what changed at the service. | client, mapper, query builder, schema, `ODataAggregation` |
 | `ODataHistoryLog` | structurer | Knows the store's transactions, in order, and the number of the last. Makes a transaction of the changes it is given (`ODataHistoryTransaction`, its `ODataHistoryChange`s and `ODataHistoryToken`: information holders). Decides which transactions a history request's anchor selects, answers them as the request's result type asks, and forgets those a purge names. | store, the port's history request |
 | `ODataStreamTransfer` | service provider | One download, upload or removal of an object's stream, or a new media entity made by its stream; tells its target when it is done, with the bytes, the content type, the media ETag or the error. | store |
+| `ODataOperationCall` | service provider | One call of a service's action or function, on an object, an entity's collection or the service. Finds the operation in the schema, decides where it is called and how its parameters are written, and turns what it returns into objects of the context or values; tells its target when it is done, with the result or the error. | store, schema, mapper, client |
 | `ODataClient` | service provider | Sends a request with the configuration's headers and reports the response or the error to a target. Decides what is sent again: without `$expand` casts after a 400 or 501, a repeatable request that got no answer, and with refreshed credentials after a 401. Sends requests as one change set of a `$batch`, multipart or JSON, and reports a response a request, or the error of the one that failed. Makes a JSON request with its ETag. | configuration, transport, `ODataExchange`, `ODataBatchPart` |
 | `ODataBatchPart` | information holder | One HTTP message of a batch: a request or a response, its headers, body and Content-ID. `ODataBatch.j`'s functions write and read the bodies. | client |
 | `ODataExchange` | information holder | One request and what came of it; tells its target once. | transport, client |
@@ -87,10 +88,12 @@ object is for, and what is not here yet.
 | `ODataSchema` and its types | information holder | What `$metadata` declares: types, sets, keys, navigation, annotations, capabilities, authorizations. | `OISXMLParser` |
 | `ODataPropertyMapper` | service provider | Decides the wire name of an entity, attribute or relationship, an entity's key and set, and whether the model matches the schema. | model, schema, value coder |
 | `ODataValueCoder` | service provider | Turns a Core Data value into its JSON and its URL literal, and back, by Edm type. | schema |
+| `ODataGeographyPoint` | information holder | A point on the Earth (Edm.GeographyPoint): its latitude, longitude and altitude. Reads and writes itself as GeoJSON and as well-known text, and measures the great circle to another. `ODataGeographyPointTransformer` archives one for a Transformable attribute; `ODataGeoDistanceExpression` is `geo.distance` in a predicate or an ordering. | value coder, translator, builder |
 | `ODataPredicateTranslator` | service provider | Turns a `CPPredicate` into a `$filter` expression, or says it cannot. | mapper, expressions |
 | `ODataQueryBuilder` | service provider | Decides the query options and URL of a fetch, a read by key and a relationship. | mapper, translator, `ODataQueryOptions` |
 | `ODataExpression`, `ODataQueryOptions`, `ODataApply` | structurer | The OData URL grammar: parse, hold and write expressions and options. | `OISLexer` |
 | `ODataPredicateBuilder` | service provider | Turns a parsed `$filter` into a `CPPredicate` and a `$orderby` into sort descriptors, or says why not (400, 501): the translator's other half. | mapper, expressions, `ODataRegex` |
+| `ODataStorePredicate` | service provider | Says a predicate the builder made, over a collection of values or a distance, in the forms FreeCoreData's SQL stores take, or that it has none. | builder, `OISValuesExpression`, `ODataGeographyPoint` |
 | `ODataRegex` | structurer | A regular expression as a tree: read from and written in ECMAScript's syntax (`matchesPattern`), MATCHES' and LIKE's. Decides what one dialect cannot say of another's. | translator, builder |
 | `ODataFunctionExpression`, `ODataTheseExpression`, `ODataSortDescriptor` | information holder | A service's function in a predicate or an ordering, `$these`, and an ordering by an expression: what the translator and the query builder write. | translator, query builder |
 | `ODataCSDL` | service provider | Turns `$metadata` in CSDL JSON into CSDL XML and back, so the schema reads one. | `OISXML`, schema |
@@ -106,9 +109,9 @@ of its objects does what.
 Marked `// LATER: <what>` where it would be, and tests that need it are
 kept as `later_test…`.
 
-- Operation calls (`ODataOperationCall`): an `ODataFunctionExpression`
-  is written into `$filter` and `$orderby`, but evaluated in memory it has
-  no value, where ODataKit's calls the function. `ODataClassWriter`
+- Functions evaluated in memory: an `ODataFunctionExpression` is written
+  into `$filter` and `$orderby`, but evaluated here it has no value, where
+  ODataKit's calls the function and waits. `ODataClassWriter`
   (classes for a model's entities, with their operations as methods), and
   `+[ODataModelBuilder writeModel:toPackage:]`: a page has no files.
 - In the store: tracing (OTelKit's spans, here and in the client) and
@@ -156,6 +159,24 @@ kept as `later_test…`.
   `ODataServiceTests.m` cases asked of a service written down in the test
   (`Tests/ODataStoreFeaturesTest.j`, `Tests/OISScriptedTransport.j`), there
   being no `ODataService` here to ask.
+- `ODataPredicatePairTest.j` asks the builder what ODataKit's pair tests
+  of collections of values ask a service: the rows decoded by the coder,
+  the filter built and evaluated over them in memory, as the service
+  does (`-expressionIsForMemory:…`).
+- `ODataGeographyPointTransformer` is registered as the file is loaded
+  (Objective-J sends no `+load`), and archives with `CPKeyedArchiver`,
+  which has no secure coding: what it unarchives is checked to be points
+  instead. `ODataPredicatePairTest.j` asks the builder what ODataKit's
+  pair test of points asks a service.
+- `ODataStorePredicate` is here though FreeCoreData for Cappuccino's
+  stores answer every predicate in memory and need none of it: a page may
+  hand a filter on to a store that does, and ODataKit's changes to it
+  carry over. `OISValuesExpression`, which it shares with the builder, is
+  a file of its own, where ODataKit has a private header.
+- `ODataOperationCall` is called with a target and an action, which are
+  ODataKit's own; its `-invoke:` waits and is not here, and
+  `-invokeODataOperation:parameters:error:` takes a `completionHandler:`
+  in place of the error.
 - The client's methods that wait in ODataKit (`-JSONAtURL:error:`,
   `-sendJSONMethod:…`, `-metadataWithError:`, the store's
   `+modelForServiceAtURL:options:error:`) take a `completionHandler:`
@@ -200,6 +221,13 @@ around, and the mark goes with the fix:
   `-isEqual:` in the fork, but keep their `UID`s, which is what a `CPSet`
   keeps its members by: it still counts them as two
   (`OISCountDistinct`).
+- An `IN` whose list holds Booleans is never true
+  (`-[CPArray containsObject:]` of `YES` or `NO`), so the form
+  `ODataStorePredicate` gives of a test that a Boolean element is there
+  (`IN {NO, YES}`) selects nothing here. Nothing here evaluates such a
+  form but its test (`ODataStorePredicateTest.j`), which leaves those out.
+  Not fixed in the fork yet.
+- A predicate's format writes nil as `null`, where Cocoa writes `nil`.
 - The compiler writes `(a ? b : c) ? d : e` as `a ? b : (c ? d : e)`, and
   a trailing `//` comment on an ivar line with `@accessors` can stop a
   file loading.

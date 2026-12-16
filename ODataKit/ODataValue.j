@@ -25,6 +25,14 @@
 // CPDate for an Edm.Date, a CPDecimalNumber for an Edm.Decimal, an
 // enumeration's member names; null stays CPNull.
 //
+// A point on the Earth (Edm.GeographyPoint) is a Transformable attribute
+// too, holding an ODataGeographyPoint (ODataGeographyPoint.j), with
+// ODataGeographyPointTransformer for its value transformer: a GeoJSON
+// Point in a payload, geography'SRID=4326;POINT(lon lat)' in a URL. Or a
+// composite attribute marked so, holding the point's coordinates as a
+// CPDictionary: latitude, longitude and, where it has the element,
+// altitude.
+//
 // JSON here is what ODataKit's is: a CPDictionary, a CPArray, a string, a
 // number, a boolean or CPNull, not JavaScript's own objects. OISJSONValue()
 // reads a text into that and OISJSONText() writes it.
@@ -40,6 +48,7 @@
 @import <CoreData/CoreData.j>
 
 @import "ODataSchema.j"
+@import "ODataGeographyPoint.j"
 
 ODataUserInfoType = @"OData.type";  // e.g. @"Edm.Date"
 
@@ -63,6 +72,9 @@ ODataEdmComplex = 14;         // a schema complex type: a CPDictionary
 ODataEdmCollection = 15;      // Collection(...): a CPArray
 ODataEdmJSON = 16;            // Org.OData.JSON.V1.JSON or Edm.Untyped: any JSON value, kept as it is
                               // (a Transformable attribute) or as its text (a String one)
+ODataEdmGeographyPoint = 17;  // Edm.GeographyPoint: an ODataGeographyPoint (a Transformable attribute
+                              // with ODataGeographyPointTransformer) or its coordinates (a composite one),
+                              // a GeoJSON Point in JSON
 
 #pragma mark - Calendar arithmetic
 
@@ -581,7 +593,8 @@ var OISEdmTypeNamed = function(/* CPString */ declared)
             "Edm.Guid": ODataEdmGuid,
             "Edm.Binary": ODataEdmBinary,
             "Org.OData.JSON.V1.JSON": ODataEdmJSON, "JSON.JSON": ODataEdmJSON,
-            "Edm.Untyped": ODataEdmJSON
+            "Edm.Untyped": ODataEdmJSON,
+            "Edm.GeographyPoint": ODataEdmGeographyPoint
         };
     }
 
@@ -926,6 +939,9 @@ var OISEdmTypeOfValue = function(value)
     if ([value isKindOfClass:[CPDictionary class]])
         return ODataEdmComplex;
 
+    if ([value isKindOfClass:[ODataGeographyPoint class]])
+        return ODataEdmGeographyPoint;
+
     if ([value isKindOfClass:[CPArray class]] || [value isKindOfClass:[CPSet class]] || [value isKindOfClass:[CPOrderedSet class]])
         return ODataEdmCollection;
 
@@ -967,6 +983,64 @@ var OISDecimal = function(json)
     return [d isEqual:[CPDecimalNumber notANumber]] ? nil : d;
 };
 
+// Whether JSON is written as a value of the type is: a string for a
+// string, a number for a number (or, of an Int64 or a Decimal, the string
+// IEEE754Compatible makes of it), true or false for a boolean. null is of
+// every type. What the text says (a date that is none) is the decoding's
+// to find.
+var OISJSONIsOfType = function(json, /* ODataEdmType */ edm)
+{
+    if (json == nil || json === [CPNull null])
+        return YES;
+
+    var boolean = typeof json === "boolean",
+        number = typeof json === "number" || (!boolean && [json isKindOfClass:[CPNumber class]]),
+        string = typeof json === "string" || [json isKindOfClass:[CPString class]];
+
+    switch (edm)
+    {
+        case ODataEdmBoolean:
+            return boolean;
+
+        case ODataEdmInteger:
+        case ODataEdmInt64:
+            if (string)
+                return OISInteger(json) != nil;
+
+            return number && [json doubleValue] == Math.floor([json doubleValue]);
+
+        case ODataEdmDecimal:
+            return number || (string && OISDecimal(json) != nil);
+
+        case ODataEdmDouble:
+            return number || json === @"INF" || json === @"-INF" || json === @"NaN";
+
+        case ODataEdmString:
+        case ODataEdmDateTimeOffset:
+        case ODataEdmDate:
+        case ODataEdmTimeOfDay:
+        case ODataEdmDuration:
+        case ODataEdmGuid:
+        case ODataEdmBinary:
+            return string;
+
+        case ODataEdmEnum:
+            return string || number;
+
+        case ODataEdmComplex:
+            return [json isKindOfClass:[CPDictionary class]];
+
+        case ODataEdmCollection:
+            return [json isKindOfClass:[CPArray class]];
+
+        case ODataEdmJSON:
+        case ODataEdmUnknown:
+            return YES;
+    }
+
+    return YES;
+};
+
 var OISElementType = function(/* CPString */ typeName)
 {
     if ([typeName hasPrefix:@"Collection("] && [typeName hasSuffix:@")"])
@@ -997,6 +1071,23 @@ var OISAnnotatedTypeName = function(annotation)
     // double (JSON Format section 3.2). The store asks for this format with
     // IEEE754Compatible=true; reading accepts numbers and strings either way.
     BOOL        _IEEE754Compatible @accessors(property=IEEE754Compatible);
+
+    // A collection is read only if each of its elements is written as a
+    // value of its element type is, and is one: a number among
+    // Collection(Edm.String)'s, or a date that is none, makes the whole
+    // collection no value (nil), where otherwise the number is taken as its
+    // text and the date left out as null. A point with an altitude is none for
+    // a composite attribute with no element to keep it in, where otherwise the
+    // altitude is left out. A service's coder checks what it is
+    // sent; a client's, NO (the default), reads what it is given.
+    BOOL        _checksElements @accessors(property=checksElements);
+
+    // A collection with no value (nil) is written as the empty one, which is
+    // what OData has in place of a null collection (CSDL section 7.2.1 has
+    // Nullable say it of the elements). A service's coder does; a client's, NO
+    // (the default), writes null as of any other attribute, and the store
+    // leaves it out of what it sends.
+    BOOL        _writesNoCollectionAsEmpty @accessors(property=writesNoCollectionAsEmpty);
 
     // The service's schema, and the type it declares for an attribute (set by
     // ODataPropertyMapper). With them, an attribute's Edm type is its
@@ -1218,7 +1309,10 @@ var OISAnnotatedTypeName = function(annotation)
                 var property = type ? [[self schema] property:key ofComplexType:type] : nil,
                     // A member the schema does not declare (an open type's) is kept as
                     // it came.
-                    decoded = property ? [self valueForJSON:member typeName:[property type]] : member;
+                    // A point inside a complex value stays the GeoJSON it came as: the
+                    // dictionary is archived as a property list, which a point is not.
+                    typed = property && [self edmTypeNamed:OISElementType([property type]) || [property type]] != ODataEdmGeographyPoint,
+                    decoded = typed ? [self valueForJSON:member typeName:[property type]] : member;
 
                 if (decoded != nil)
                     [value setObject:decoded forKey:key];
@@ -1231,16 +1325,27 @@ var OISAnnotatedTypeName = function(annotation)
                 return nil;
 
             var element = OISElementType(typeName),
+                elementEdm = element ? [self edmTypeNamed:element] : ODataEdmUnknown,
                 values = [CPMutableArray array];
 
             for (var i = 0; i < json.length; i++)
             {
+                if ([self checksElements] && !OISJSONIsOfType(json[i], elementEdm))
+                    return nil;
+
                 var decoded = element ? [self valueForJSON:json[i] typeName:element] : json[i];
+
+                if (decoded == nil && [self checksElements])
+                    return nil;
 
                 [values addObject:decoded != nil ? decoded : [CPNull null]];
             }
 
             return values;
+
+        case ODataEdmGeographyPoint:
+            // A GeoJSON Point, or no value: what is none is refused.
+            return [ODataGeographyPoint pointWithJSON:json];
 
         case ODataEdmUnknown:
             return json;
@@ -1266,8 +1371,26 @@ var OISAnnotatedTypeName = function(annotation)
         return text != nil ? text : [CPNull null];
     }
 
-    return [self decode:json edm:[self edmTypeOfAttribute:attribute] typeName:[self codingTypeNameOfAttribute:attribute]
-          enumAsInteger:OISIsIntegerAttribute(attribute) asUUID:[attribute attributeType] == CPUUIDAttributeType];
+    var value = [self decode:json edm:[self edmTypeOfAttribute:attribute] typeName:[self codingTypeNameOfAttribute:attribute]
+               enumAsInteger:OISIsIntegerAttribute(attribute) asUUID:[attribute attributeType] == CPUUIDAttributeType];
+
+    if (![value isKindOfClass:[ODataGeographyPoint class]] || ![ODataGeographyPoint isKeptInCompositeAttribute:attribute])
+        return value;
+
+    // A point kept as its coordinates. Without an element for the altitude,
+    // one is refused where values are checked (a service's write would lose
+    // it and say nothing), and left out elsewhere.
+    var coordinates = [value coordinates];
+
+    if ([coordinates objectForKey:@"altitude"] != nil && ![ODataGeographyPoint altitudeIsKeptInCompositeAttribute:attribute])
+    {
+        if ([self checksElements])
+            return nil;
+
+        [coordinates removeObjectForKey:@"altitude"];
+    }
+
+    return coordinates;
 }
 
 // The same, for a value of a named type rather than an attribute's: a
@@ -1282,7 +1405,7 @@ var OISAnnotatedTypeName = function(annotation)
 - (id)encode:(id)value edm:(ODataEdmType)edm typeName:(CPString)typeName
 {
     if (value == nil || value === [CPNull null])
-        return [CPNull null];
+        return edm == ODataEdmCollection && [self writesNoCollectionAsEmpty] ? [] : [CPNull null];
 
     if (edm == ODataEdmUnknown)
         edm = OISEdmTypeOfValue(value);
@@ -1394,6 +1517,19 @@ var OISAnnotatedTypeName = function(annotation)
 
             return json;
 
+        case ODataEdmGeographyPoint:
+            // A composite attribute's: its coordinates (GeoJSON, inside a complex
+            // value, is written as it is).
+            if ([value isKindOfClass:[CPDictionary class]] && [value objectForKey:@"coordinates"] == nil)
+            {
+                value = [ODataGeographyPoint pointWithCoordinates:value];
+
+                if (!value)
+                    return [CPNull null];
+            }
+
+            return [value isKindOfClass:[ODataGeographyPoint class]] ? [value JSONValue] : value;
+
         case ODataEdmUnknown:
             return value;
     }
@@ -1401,7 +1537,8 @@ var OISAnnotatedTypeName = function(annotation)
     return value;
 }
 
-// The JSON value for a Core Data value; CPNull for nil.
+// The JSON value for a Core Data value; CPNull for nil (but see
+// writesNoCollectionAsEmpty).
 - (id)JSONForCoreDataValue:(id)value attribute:(CPAttributeDescription)attribute
 {
     if ([self edmTypeOfAttribute:attribute] == ODataEdmJSON)
@@ -1597,6 +1734,18 @@ var OISAnnotatedTypeName = function(annotation)
 
             if (text !== nil)
                 return text;
+
+            break;
+
+        case ODataEdmGeographyPoint:
+            if ([value isKindOfClass:[CPDictionary class]])
+                value = [ODataGeographyPoint pointWithCoordinates:value];
+
+            if (!value)
+                return @"null";
+
+            if ([value isKindOfClass:[ODataGeographyPoint class]])
+                return [value URLLiteral];
 
             break;
 

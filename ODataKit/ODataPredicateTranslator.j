@@ -18,6 +18,7 @@
 @import "ODataHierarchyPredicate.j"
 @import "ODataQuery.j"
 @import "ODataFunctionExpression.j"
+@import "ODataGeographyPoint.j"
 
 @class ODataSchema
 
@@ -569,6 +570,33 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
     if ([cmp comparisonPredicateModifier] != CPDirectPredicateModifier)
         return [self translateLambda:cmp error:error];
 
+    // tags CONTAINS 'x', and 'x' IN tags, of a collection of values: some
+    // element is 'x', as ANY tags == 'x' says it.
+    var values = nil,
+        element = nil;
+
+    if ([cmp predicateOperatorType] == CPContainsPredicateOperatorType && [self endsAtValues:[cmp leftExpression]])
+    {
+        values = [cmp leftExpression];
+        element = [cmp rightExpression];
+    }
+    else if ([cmp predicateOperatorType] == CPInPredicateOperatorType && [[cmp leftExpression] expressionType] == CPConstantValueExpressionType &&
+             [self endsAtValues:[cmp rightExpression]])
+    {
+        values = [cmp rightExpression];
+        element = [cmp leftExpression];
+    }
+
+    if (values)
+    {
+        var any = [CPComparisonPredicate predicateWithLeftExpression:values rightExpression:element
+                                                            modifier:CPAnyPredicateModifier
+                                                                type:CPEqualToPredicateOperatorType
+                                                             options:[cmp options]];
+
+        return [self translateLambda:any error:error];
+    }
+
     if ([self comparesObjects:[cmp rightExpression]])
         return [self translateObjectComparison:cmp error:error];
 
@@ -953,6 +981,15 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
 
     if ([expression isKindOfClass:[ODataFunctionExpression class]])
         return [self translateODataFunction:expression type:nil attribute:nil error:error];
+
+    // geo.distance(Location, geography'SRID=4326;POINT(lon lat)'): metres.
+    if ([expression isKindOfClass:[ODataGeoDistanceExpression class]])
+    {
+        var from = [self expressionForValue:[expression from] error:error],
+            to = from ? [self expressionForValue:[expression to] error:error] : nil;
+
+        return to ? [ODataExpression call:@"geo.distance" arguments:[from, to] error:error] : nil;
+    }
 
     var name = [expression function],
         args = [expression arguments] || [];
@@ -1735,6 +1772,58 @@ var OISObjectsInExpression = function(/* CPExpression */ expression)
 }
 
 #pragma mark - ANY / ALL
+
+// Whether a key path ends at a collection of values: an attribute, or a
+// complex value's member, holding an array (Collection(Edm.String)); not a
+// to-many relationship, whose members are objects.
+- (BOOL)endsAtValues:(CPExpression)expression
+{
+    if ([expression expressionType] != CPKeyPathExpressionType)
+        return NO;
+
+    var current = _elementType ? nil : _entity,
+        type = _elementType,
+        parts = [[expression keyPath] componentsSeparatedByString:@"."];
+
+    for (var i = 0; i < [parts count]; i++)
+    {
+        var part = parts[i];
+
+        if (current)
+        {
+            var relationship = [[current relationshipsByName] objectForKey:part];
+
+            if ([relationship isToMany])
+                return NO;
+
+            if (relationship)
+            {
+                current = [relationship destinationEntity];
+                continue;
+            }
+
+            var attribute = [[current attributesByName] objectForKey:part];
+
+            if (!attribute)
+                return NO;
+
+            type = [[_mapper values] typeNameOfAttribute:attribute];
+            current = nil;
+        }
+        else
+        {
+            if (!type)
+                return NO;
+
+            var member = nil;
+
+            [_mapper memberPath:[part] ofType:type memberType:@ref(member)];
+            type = member;
+        }
+    }
+
+    return !current && [type hasPrefix:@"Collection("] && [type hasSuffix:@")"];
+}
 
 // ANY products.unitPrice > 100  ->  Products/any(x0:x0/UnitPrice gt 100)
 // The key path splits at its first to-many relationship: what comes before

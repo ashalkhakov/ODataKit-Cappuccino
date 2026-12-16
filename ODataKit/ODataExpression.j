@@ -27,6 +27,7 @@
 @import "ODataLexer.j"
 @import "ODataError.j"
 @import "ODataApply.j"
+@import "ODataGeographyPoint.j"
 @import "OISNames.j"
 
 @class ODataApplyTransformation
@@ -128,8 +129,10 @@ var OISIsVariableName = function(name)
     // double (1.0) cannot be told from an integer.
     id              _value @accessors(property=value);
     // Edm.String, Edm.Int64, Edm.Decimal, Edm.Double, Edm.Boolean, Edm.Date,
-    // Edm.DateTimeOffset, Edm.TimeOfDay, Edm.Guid, Edm.Duration, Edm.Binary;
-    // an enumeration's qualified name; nil for null.
+    // Edm.DateTimeOffset, Edm.TimeOfDay, Edm.Guid, Edm.Duration, Edm.Binary,
+    // Edm.GeographyPoint (geography'SRID=4326;POINT(lon lat)': its text is
+    // the well-known text, which ODataGeographyPoint reads); an enumeration's
+    // qualified name; nil for null.
     CPString        _literalType @accessors(copy, property=literalType);
     CPString        _raw @accessors(copy, property=raw);  // a literal as written, for its description
     ODataExpression _operand @accessors(property=operand);
@@ -310,7 +313,8 @@ var OISIsVariableName = function(name)
     }];
 }
 
-// A literal: a number, a string, a boolean, or CPNull.
+// A literal: a number, a string, a boolean, an ODataGeographyPoint, or
+// CPNull.
 + (id)literalWithValue:(id)value
 {
     var e = [ODataExpression ofKind:ODataExpressionLiteral name:@""];
@@ -330,6 +334,13 @@ var OISIsVariableName = function(name)
     // One number type: a whole number is an integer (see _value).
     else if (typeof value === "number")
         [e setLiteralType:Number.isInteger(value) ? @"Edm.Int64" : @"Edm.Double"];
+    else if ([value isKindOfClass:[ODataGeographyPoint class]])
+    {
+        // As any literal that is not a number or a string: its text.
+        [e setValue:[value wellKnownText]];
+        [e setLiteralType:@"Edm.GeographyPoint"];
+        [e setRaw:[value URLLiteral]];
+    }
 
     return e;
 }
@@ -1407,6 +1418,10 @@ var OISConstants = nil;
             var prefixed = { "duration": @"Edm.Duration", "binary": @"Edm.Binary", "X": @"Edm.Binary",
                              "geography": @"Edm.Geography", "geometry": @"Edm.Geometry" };
 
+            // A point is the geography this kit has a value for.
+            if (prefix === @"geography" && [ODataGeographyPoint pointWithWellKnownText:[t text]])
+                return [self literal:[t text] type:@"Edm.GeographyPoint" raw:raw];
+
             return [self literal:[t text] type:OISLookup(prefixed, prefix) || prefix raw:raw];
 
         case OISTokenAlias:
@@ -1461,15 +1476,17 @@ var OISConstants = nil;
     return e ? [self parsePathAfter:e] : nil;
 }
 
-// name(...): a canonical function's arguments in order; a service's
-// function (a qualified name) by name, p=value.
+// name(...): a canonical function's arguments in order (the geo. ones
+// too: geo.distance, geo.length, geo.intersects); a service's function (a
+// qualified name) by name, p=value.
 - (ODataExpression)parseCallNamed:(CPString)name
 {
     [self advance];  // (
 
-    var error = nil;
+    var error = nil,
+        canonical = name === @"geo.distance" || name === @"geo.length" || name === @"geo.intersects";
 
-    if (name.indexOf(".") != -1)
+    if (!canonical && name.indexOf(".") != -1)
     {
         var named = @{};
 

@@ -45,6 +45,7 @@
 @import "../ODataKit/ODataPropertyMapper.j"
 @import "../ODataKit/ODataPredicateTranslator.j"
 @import "../ODataKit/ODataPredicateBuilder.j"
+@import "../ODataKit/ODataStorePredicate.j"
 @import "OISCatalogModel.j"
 
 // LATER: ODataService
@@ -60,6 +61,97 @@ var OISPairAttribute = function(/* CPString */ name, /* int */ type)
     [attribute setOptional:![name isEqualToString:@"id"]];
 
     return attribute;
+};
+
+// A point's composite attribute: its latitude, longitude and altitude, each
+// a column.
+var OISPairComposite = function(/* CPString */ name)
+{
+    var attribute = [[CPCompositeAttributeDescription alloc] init],
+        elements = [],
+        names = [@"latitude", @"longitude", @"altitude"];
+
+    [attribute setName:name];
+    [attribute setOptional:YES];
+
+    for (var i = 0; i < [names count]; i++)
+        [elements addObject:OISPairAttribute(names[i], CPDoubleAttributeType)];
+
+    [attribute setElements:elements];
+
+    return attribute;
+};
+
+// Places, each where it is: a Transformable attribute holding an
+// ODataGeographyPoint, kept through its own transformer; or a composite
+// attribute of its coordinates.
+var OISPairPlacesModel = function(/* BOOL */ composite)
+{
+    var place = [[CPEntityDescription alloc] init];
+
+    [place setName:@"Place"];
+    [place setManagedObjectClassName:@"CPManagedObject"];
+    [place setUserInfo:@{ ODataUserInfoEntitySet: @"Places" }];
+
+    var identifier = OISPairAttribute(@"id", CPInteger32AttributeType);
+
+    [identifier setUserInfo:@{ @"OData.property": @"PlaceID", @"OData.key": @"YES" }];
+
+    var location = composite ? OISPairComposite(@"location") : OISPairAttribute(@"location", CPTransformableAttributeType);
+
+    if (!composite)
+        [location setValueTransformerName:ODataGeographyPointTransformerName];
+
+    [location setUserInfo:@{ ODataUserInfoType: @"Edm.GeographyPoint" }];
+    [place setProperties:[identifier, OISPairAttribute(@"name", CPStringAttributeType), location]];
+
+    var model = [[CPManagedObjectModel alloc] init];
+
+    [model setEntities:[place]];
+
+    return model;
+};
+
+// Notes, each with its lists: Transformable attributes holding arrays,
+// their OData.type a Collection(...); marked, as FreeCoreData's SQL stores
+// want them to ask inside one (CDArrayElementType).
+var OISPairNotesModel = function(/* BOOL */ marked)
+{
+    var note = [[CPEntityDescription alloc] init];
+
+    [note setName:@"Note"];
+    [note setManagedObjectClassName:@"CPManagedObject"];
+    [note setUserInfo:@{ @"OData.entitySet": @"Notes" }];
+
+    var identifier = OISPairAttribute(@"id", CPInteger32AttributeType);
+
+    [identifier setUserInfo:@{ @"OData.key": @"YES", @"OData.property": @"NoteID" }];
+
+    var properties = [identifier, OISPairAttribute(@"title", CPStringAttributeType)],
+        lists = @{ @"tags": @"Collection(Edm.String)", @"scores": @"Collection(Edm.Int64)", @"ratios": @"Collection(Edm.Double)",
+                   @"flags": @"Collection(Edm.Boolean)", @"dates": @"Collection(Edm.DateTimeOffset)" },
+        kept = @{ @"tags": @"String", @"scores": @"Integer 64", @"ratios": @"Double", @"flags": @"Boolean", @"dates": @"Date" },
+        names = [[lists allKeys] sortedArrayUsingSelector:@selector(compare:)];
+
+    for (var i = 0; i < [names count]; i++)
+    {
+        var list = OISPairAttribute(names[i], CPTransformableAttributeType),
+            info = @{ @"OData.type": [lists objectForKey:names[i]] };
+
+        if (marked)
+            [info setObject:[kept objectForKey:names[i]] forKey:@"CDArrayElementType"];
+
+        [list setUserInfo:info];
+        [properties addObject:list];
+    }
+
+    [note setProperties:properties];
+
+    var model = [[CPManagedObjectModel alloc] init];
+
+    [model setEntities:[note]];
+
+    return model;
 };
 
 var OISMakeStaffModel = function()
@@ -559,6 +651,163 @@ var OISWithoutETags = function(/* id */ json)
 }
 
 #pragma mark Cases
+
+// Points kept by every store and read back whole, as an archive and as
+// coordinates; geo.distance filters and orders the same over each: measured
+// here, or by a store that keeps the coordinates and says it does.
+// LATER: ODataService, which reads, pages, writes and plans the queries
+// here (testGeographyPointsInTheBuilder asks the builder the same).
+- (void)later_testGeographyPointsInEveryStore
+{
+}
+
+// The ids of the rows a query selects, as the service reads them: the
+// filter built and evaluated over the rows, sorted by the order's
+// descriptors, then $skip and $top. Of a point kept as its coordinates,
+// the filter's form for a store (ODataStorePredicate) selects the same.
+- (CPArray)idsOf:(CPArray)all query:(CPString)query builder:(ODataPredicateBuilder)builder entity:(CPEntityDescription)entity
+           stored:(BOOL)stored message:(CPString)how
+{
+    var parameters = @{},
+        pairs = query.split(@"&"),
+        error = nil;
+
+    for (var j = 0; j < pairs.length; j++)
+    {
+        var at = pairs[j].indexOf(@"=");
+
+        [parameters setObject:pairs[j].substring(at + 1) forKey:pairs[j].substring(0, at)];
+    }
+
+    var options = [ODataQueryOptions optionsWithQuery:parameters error:@ref(error)];
+
+    [self assertNotNull:options message:how + @": " + query + @": " + error];
+
+    var rows = all;
+
+    if ([options filter])
+    {
+        var predicate = [builder predicateForExpression:[options filter] entity:entity aliases:nil error:@ref(error)];
+
+        [self assertNotNull:predicate message:how + @": " + query + @": " + error];
+        rows = [rows filteredArrayUsingPredicate:predicate];
+
+        if (stored)
+        {
+            var form = [ODataStorePredicate storePredicateForPredicate:predicate entity:entity];
+
+            [self assertNotNull:form message:how + @": " + query + @" has no form for a store"];
+            [self assert:[[rows valueForKey:@"id"] sortedArrayUsingSelector:@selector(compare:)]
+                  equals:[[[all filteredArrayUsingPredicate:form] valueForKey:@"id"] sortedArrayUsingSelector:@selector(compare:)]
+                 message:how + @": " + query + @" as " + form];
+        }
+    }
+
+    if ([[options orderBy] count])
+    {
+        var inMemory = NO,
+            descriptors = [builder sortDescriptorsForOrderBy:[options orderBy] entity:entity computed:nil inMemory:@ref(inMemory) error:@ref(error)];
+
+        [self assertNotNull:descriptors message:how + @": " + query + @": " + error];
+        rows = [rows sortedArrayUsingDescriptors:descriptors];
+    }
+
+    var skip = [options skip] != nil ? MIN([options skip], [rows count]) : 0,
+        top = [options top] != nil ? MIN([options top], [rows count] - skip) : [rows count] - skip;
+
+    return [[rows subarrayWithRange:CPMakeRange(skip, top)] valueForKey:@"id"];
+}
+
+// PORT: ODataKit's testGeographyPointsInEveryStore asks a service; here
+// the builder, as the service does (-idsOf:query:...).
+- (void)testGeographyPointsInTheBuilder
+{
+    var seattle = @"geography'SRID=4326;POINT(-122.3321 47.6062)'",
+        expected = @{
+            @"$filter=geo.distance(Location, %@) lt 200000&$orderby=PlaceID": [1, 3],
+            @"$filter=geo.distance(Location, %@) gt 200000 and Name ne 'Sydney'&$orderby=PlaceID": [2],
+            @"$filter=geo.distance(Location, %@) eq null": [4],
+            @"$filter=geo.distance(Location, %@) ne null and Name ne 'Sydney'&$orderby=PlaceID": [1, 2, 3],
+            @"$filter=not (geo.distance(Location, %@) lt 200000)&$orderby=PlaceID": [2, 4, 5],
+            @"$filter=geo.distance(Location, %@) lt 200000 or Name eq 'Nowhere'&$orderby=PlaceID": [1, 3, 4],
+            @"$filter=geo.distance(Location, %@) ne 0&$orderby=PlaceID": [2, 3, 4, 5],
+        },
+        ranked = @{
+            @"$filter=Location ne null&$orderby=geo.distance(Location, %@) desc": [5, 2, 3, 1],
+            @"$orderby=geo.distance(Location, %@)&$top=3": [4, 1, 3],
+            @"$orderby=geo.distance(Location, %@)&$skip=1&$top=2": [1, 3],
+            @"$filter=geo.distance(Location, %@) lt 300000&$orderby=geo.distance(Location, %@) desc,Name&$top=2": [2, 3],
+            @"$orderby=Name desc,geo.distance(Location, %@)&$top=2": [3, 5],
+        },
+        storeTypes = [self storeTypes];
+
+    for (var c = 0; c < 2; c++)
+    {
+        var composite = c == 1,
+            kept = function(point) { return composite ? [point coordinates] : point; };
+
+        for (var s = 0; s < [storeTypes count]; s++)
+        {
+            var storeType = storeTypes[s],
+                how = storeType + @", " + (composite ? @"composite" : @"archived"),
+                model = OISPairPlacesModel(composite),
+                place = [[model entitiesByName] objectForKey:@"Place"],
+                builder = [self builderForModel:model],
+                context = [self contextForModel:model storeType:storeType],
+                portland = [ODataGeographyPoint pointWithLatitude:45.5152 longitude:-122.6784 altitude:15];
+
+            [self insert:@"Place" into:context values:@{ @"id": 1, @"name": @"Seattle", @"location": kept([ODataGeographyPoint pointWithLatitude:47.6062 longitude:-122.3321]) }];
+            [self insert:@"Place" into:context values:@{ @"id": 2, @"name": @"Portland", @"location": kept(portland) }];
+            [self insert:@"Place" into:context values:@{ @"id": 3, @"name": @"Vancouver", @"location": kept([ODataGeographyPoint pointWithLatitude:49.2827 longitude:-123.1207]) }];
+            [self insert:@"Place" into:context values:@{ @"id": 4, @"name": @"Nowhere" }];
+            [self insert:@"Place" into:context values:@{ @"id": 5, @"name": @"Sydney", @"location": kept([ODataGeographyPoint pointWithLatitude:-33.8688 longitude:151.2093]) }];
+
+            var error = nil;
+
+            [self assertTrue:[context save:@ref(error)] message:how + @": " + error];
+            [context reset];
+
+            // From the store, not this context's objects.
+            var fetch = [CPFetchRequest fetchRequestWithEntityName:@"Place"];
+
+            [fetch setPredicate:[CPPredicate predicateWithFormat:@"id == 2"]];
+
+            var two = [[context executeFetchRequest:fetch error:@ref(error)] firstObject];
+
+            [self assert:kept(portland) equals:[two valueForKey:@"location"] message:how + @": " + error];
+            [self assert:@{ @"type": @"Point", @"coordinates": [-122.6784, 45.5152, 15] }
+                  equals:[[_mapper values] JSONForCoreDataValue:[two valueForKey:@"location"] attribute:[[place attributesByName] objectForKey:@"location"]]
+                 message:how];
+            [context reset];
+
+            var all = [context executeFetchRequest:[CPFetchRequest fetchRequestWithEntityName:@"Place"] error:@ref(error)],
+                sets = [expected, ranked];
+
+            for (var q = 0; q < 2; q++)
+            {
+                var formats = [sets[q] allKeys];
+
+                for (var i = 0; i < [formats count]; i++)
+                {
+                    var query = formats[i].split(@"%@").join(seattle),
+                        stored = composite && query.indexOf(@"$filter=Location ne null") < 0;
+
+                    [self assert:[sets[q] objectForKey:formats[i]] equals:[self idsOf:all query:query builder:builder entity:place stored:stored message:how]
+                         message:how + @": " + query];
+                }
+            }
+
+            // Whether there is a point, of coordinates, is any store's.
+            var none = [ODataExpression expressionWithString:@"Location eq null" error:@ref(error)],
+                nowhere = [builder predicateForExpression:none entity:place aliases:nil error:@ref(error)];
+
+            [self assert:[4] equals:[[all filteredArrayUsingPredicate:nowhere] valueForKey:@"id"] message:how];
+
+            if (composite)
+                [self assertFalse:[ODataStorePredicate predicateReadsInsideValues:nowhere] message:[nowhere description]];
+        }
+    }
+}
 
 - (void)testWhatTheClientWrites
 {
@@ -1159,6 +1408,164 @@ var OISWithoutETags = function(/* id */ json)
     [self assert:@"name" equals:[property name]];
     [self assertNull:[builder keyPathForPath:[@"Suppliers", @"City"] entity:product property:nil error:@ref(error)]];
     [self assert:400 equals:[error code]];
+}
+
+// Notes' rows, as a client or ODataSync sends them.
+- (CPArray)noteRows
+{
+    var none = [CPNull null];
+
+    return [
+        @{ @"NoteID": 1, @"Title": @"one", @"Tags": [@"a", @"b"], @"Scores": [1, 2, 3], @"Ratios": [0.5], @"Flags": [YES],
+           @"Dates": [@"2024-01-01T00:00:00Z"] },
+        @{ @"NoteID": 2, @"Title": @"two", @"Tags": [@"b"], @"Scores": [10], @"Ratios": [1.5, 2.5], @"Flags": [NO, NO],
+           @"Dates": [@"2025-06-01T12:00:00Z", @"2026-01-01T00:00:00Z"] },
+        @{ @"NoteID": 3, @"Title": @"three", @"Tags": [], @"Scores": [], @"Ratios": [], @"Flags": [], @"Dates": [] },
+        @{ @"NoteID": 4, @"Title": @"four" },
+        @{ @"NoteID": 5, @"Title": @"five", @"Tags": [@"c", @"a"], @"Scores": [3, 30] },
+        @{ @"NoteID": 6, @"Title": @"six", @"Tags": [none, @"abc"], @"Scores": [none], @"Ratios": [none, 9.5], @"Flags": [YES, none],
+           @"Dates": [none, @"2020-01-01T00:00:00Z"] },
+    ];
+}
+
+// A context of the rows, decoded by the mapper's coder as a service would.
+- (CPManagedObjectContext)notesIn:(CPManagedObjectModel)model
+{
+    var note = [[model entitiesByName] objectForKey:@"Note"],
+        coder = [_mapper values],
+        rows = [self noteRows],
+        context = [self contextForModel:model storeType:CPInMemoryStoreType];
+
+    for (var r = 0; r < [rows count]; r++)
+    {
+        var row = rows[r],
+            object = [CPEntityDescription insertNewObjectForEntityForName:@"Note" inManagedObjectContext:context],
+            keys = [row allKeys];
+
+        for (var k = 0; k < [keys count]; k++)
+        {
+            var attribute = [_mapper propertyForWireName:keys[k] entity:note],
+                value = [coder coreDataValueForJSON:[row objectForKey:keys[k]] attribute:attribute];
+
+            [self assertNotNull:value message:keys[k]];
+            [object setValue:value forKey:[attribute name]];
+        }
+    }
+
+    var error = nil;
+
+    [self assertTrue:[context save:@ref(error)] message:[error description]];
+
+    return context;
+}
+
+// An attribute's collection of values (a Transformable holding an array),
+// in every store: written and read through the service as an array, and
+// asked with any, all and $count. A store that keeps the elements where it
+// can ask them, and says it does, answers; over any other the service gives
+// the same answer, over the rows the rest of the filter allows.
+// LATER: ODataService, which writes, reads, pages and plans the rows here
+// (testCollectionsOfValuesInTheBuilder asks the builder the same).
+- (void)later_testCollectionsOfValuesInEveryStore
+{
+}
+
+// PORT: ODataKit's testCollectionsOfValuesInEveryStore asks a service;
+// here the builder, as the service does: the rows decoded by the mapper's
+// coder, the filter built for memory and evaluated over every row; of the
+// marked model, the filter's form for a store selects the same.
+- (void)testCollectionsOfValuesInTheBuilder
+{
+    var expected = @{
+            @"Tags/any(t:t eq 'a')": [1, 5],
+            @"not Tags/any(t:t eq 'a')": [2, 3, 4, 6],
+            @"Tags/any(t:t eq 'b') and Title ne 'two'": [1],
+            @"Tags/any(t:t eq 'b') or Title eq 'four'": [1, 2, 4],
+            @"Tags/any()": [1, 2, 5, 6],
+            @"not Tags/any()": [3, 4],
+            @"Tags/all(t:t ne 'b')": [3, 4, 5, 6],
+            @"Tags/any(t:t ne 'b')": [1, 5, 6],
+            @"Tags/all(t:t eq 'b')": [2, 3, 4],
+            @"not Tags/all(t:t eq 'b')": [1, 5, 6],
+            @"Tags/any(t:startswith(t,'ab'))": [6],
+            @"Tags/any(t:tolower(t) eq 'a')": [1, 5],
+            @"Tags/any(t:t in ('c','abc'))": [5, 6],
+            @"Tags/all(t:t in ('a','b'))": [1, 2, 3, 4],
+            @"Tags/any(t:t eq null)": [6],
+            @"Tags/all(t:t ne null)": [1, 2, 3, 4, 5],
+            @"Tags/$count eq 2": [1, 5, 6],
+            @"Tags/$count lt 2": [2, 3, 4],
+            @"not (Tags/$count ge 1)": [3, 4],
+            @"Tags/$count($filter=$this eq 'a' or $this eq 'b') eq 2": [1],
+            @"Scores/any(s:s gt 5)": [2, 5],
+            @"Scores/all(s:s lt 5)": [1, 3, 4],
+            @"Scores/all(s:s ge 1 and s le 10)": [1, 2, 3, 4],
+            @"Scores/any(s:not (s ge 5))": [1, 5, 6],
+            @"Ratios/any(r:r ge 2.5)": [2, 6],
+            @"Ratios/all(r:r lt 5)": [1, 2, 3, 4, 5],
+            @"Flags/any(f:f eq true)": [1, 6],
+            @"Flags/any(f:f eq false)": [2],
+            @"Flags/all(f:f eq true)": [1, 3, 4, 5],
+            @"Dates/any(d:d gt 2025-01-01T00:00:00Z)": [2],
+            @"Dates/all(d:d gt 2023-01-01T00:00:00Z)": [1, 2, 3, 4, 5],
+        },
+        filters = [expected allKeys],
+        rows = [self noteRows];
+
+    for (var m = 0; m < 2; m++)
+    {
+        var marked = m == 1,
+            how = marked ? @"marked" : @"not marked",
+            model = OISPairNotesModel(marked),
+            note = [[model entitiesByName] objectForKey:@"Note"],
+            builder = [self builderForModel:model],
+            coder = [_mapper values],
+            context = [self notesIn:model],
+            error = nil,
+            all = [context executeFetchRequest:[CPFetchRequest fetchRequestWithEntityName:@"Note"] error:@ref(error)];
+
+        for (var i = 0; i < [filters count]; i++)
+        {
+            var filter = filters[i],
+                expression = [ODataExpression expressionWithString:filter error:@ref(error)];
+
+            [self assertNotNull:expression message:how + @": " + filter + @": " + error];
+            [self assertTrue:[builder expressionIsForMemory:expression entity:note aliases:nil computed:nil] message:how + @": " + filter];
+
+            var predicate = [builder predicateForExpression:expression entity:note aliases:nil error:@ref(error)];
+
+            [self assertNotNull:predicate message:how + @": " + filter + @": " + error];
+
+            var selected = [[[all filteredArrayUsingPredicate:predicate] valueForKey:@"id"] sortedArrayUsingSelector:@selector(compare:)];
+
+            [self assert:[expected objectForKey:filter] equals:selected message:how + @": " + filter + @" read as " + predicate];
+
+            if (!marked)
+                continue;
+
+            var form = [ODataStorePredicate storePredicateForPredicate:predicate entity:note];
+
+            [self assertNotNull:form message:filter + @" has no form for a store: " + predicate];
+            [self assert:[expected objectForKey:filter] equals:[[[all filteredArrayUsingPredicate:form] valueForKey:@"id"] sortedArrayUsingSelector:@selector(compare:)]
+                 message:filter + @" as " + form];
+        }
+
+        // As they were written.
+        var two = [[all filteredArrayUsingPredicate:[CPPredicate predicateWithFormat:@"id == 2"]] firstObject],
+            lists = [@"Tags", @"Scores", @"Ratios", @"Flags", @"Dates"];
+
+        for (var i = 0; i < [lists count]; i++)
+        {
+            var attribute = [_mapper propertyForWireName:lists[i] entity:note];
+
+            [self assert:[rows[1] objectForKey:lists[i]] equals:[coder JSONForCoreDataValue:[two valueForKey:[attribute name]] attribute:attribute] message:lists[i]];
+        }
+
+        // What reads no collection of values is the store's.
+        var title = [ODataExpression expressionWithString:@"Title eq 'one'" error:@ref(error)];
+
+        [self assertFalse:[builder expressionIsForMemory:title entity:note aliases:nil computed:nil]];
+    }
 }
 
 @end

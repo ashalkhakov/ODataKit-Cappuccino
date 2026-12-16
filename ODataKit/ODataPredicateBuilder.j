@@ -31,6 +31,8 @@
 
 @import "ODataError.j"
 @import "ODataValue.j"
+@import "ODataGeographyPoint.j"
+@import "OISValuesExpression.j"
 @import "ODataExpression.j"
 @import "ODataApply.j"
 @import "ODataRegex.j"
@@ -39,7 +41,7 @@
 
 var OISTermValue = 0,       // a scalar: an attribute's value, a count, a computed value
     OISTermEntity = 1,      // one object: $it, a lambda's variable, a to-one relationship
-    OISTermCollection = 2,  // a to-many relationship
+    OISTermCollection = 2,  // a to-many relationship, or an attribute's collection of values
     OISTermLiteral = 3;     // a literal, typed once it is known what it meets
 
 // What an expression stands for, on the way to a CPExpression.
@@ -55,6 +57,9 @@ var OISTermValue = 0,       // a scalar: an attribute's value, a count, a comput
     // types what it meets
     CPAttributeDescription _attribute @accessors(property=attribute);
     CPEntityDescription    _entity @accessors(property=entity);
+    // A collection of values (an attribute holding an array: Collection(Edm.String))
+    // and each of its elements: the elements' type, which types what one meets.
+    CPString               _elementTypeName @accessors(copy, property=elementTypeName);
     // for messages
     CPString               _wireName @accessors(copy, property=wireName);
     ODataExpression        _literal @accessors(property=literal);
@@ -79,6 +84,9 @@ var OISTermValue = 0,       // a scalar: an attribute's value, a count, a comput
     // numbers (Apple's SQLite store compares a computed value with an
     // NSDecimalNumber as text).
     BOOL                   _computed @accessors(property=computed);
+    // A number whatever it is made of (a distance, and arithmetic on one):
+    // what it meets is a number too, with no attribute to say so.
+    BOOL                   _number @accessors(property=number);
     // A widening cast of an integer attribute: what the store holds is whole
     // numbers still (OISHoldsIntegers).
     BOOL                   _castOfIntegers @accessors(property=castOfIntegers);
@@ -90,6 +98,7 @@ var OISTermValue = 0,       // a scalar: an attribute's value, a count, a comput
     {
         _kind = OISTermValue;
         _computed = NO;
+        _number = NO;
         _castOfIntegers = NO;
     }
 
@@ -186,6 +195,15 @@ var OISRoundingDown = function()
 {
     return [CPDecimalNumberHandler decimalNumberHandlerWithRoundingMode:CPRoundDown scale:0 raiseOnExactness:NO
                                                         raiseOnOverflow:NO raiseOnUnderflow:NO raiseOnDivideByZero:NO];
+};
+
+// Collection(Edm.String) is of Edm.String; nil for what is no collection.
+var OISElementTypeName = function(/* CPString */ type)
+{
+    if (![type hasPrefix:@"Collection("] || ![type hasSuffix:@")"])
+        return nil;
+
+    return type.substring(11, type.length - 1);
 };
 
 // The function an arithmetic operator is in CPExpression: Cocoa's names.
@@ -453,6 +471,10 @@ var OISMaxDateRanges = 200;
     Function               _dynamicProperty @accessors(property=dynamicProperty);
     id                     _userInfo @accessors(property=userInfo);
     BOOL                   _sorting @accessors(property=sorting);
+    // What was built reads inside a collection of values, or measures a
+    // distance: memory's to evaluate, unless a store takes it as
+    // ODataStorePredicate says it.
+    BOOL                   _readsValues @accessors(property=readsValues);
     // $compute's names, and how deep one stands for another.
     CPDictionary           _computed @accessors(copy, property=computed);
     int                    _computeDepth @accessors(property=computeDepth);
@@ -479,6 +501,7 @@ var OISMaxDateRanges = 200;
     if (self = [super init])
     {
         _sorting = NO;
+        _readsValues = NO;
         _computeDepth = 0;
         _variables = 0;
     }
@@ -703,6 +726,9 @@ var OISMaxDateRanges = 200;
     if ([base kind] != OISTermEntity && [base kind] != OISTermCollection)
         return [self unsupported:@"A cast of " + ([base wireName] || @"a value")];
 
+    if ([base elementTypeName])
+        return [self fail:400 message:[base wireName] + @" holds values, which are of no entity type"];
+
     if (![type isKindOfEntity:[base entity]] && ![[base entity] isKindOfEntity:type])
         return [self fail:400 message:name + @" is not derived from " + [[base entity] name] + @", nor it from " + name];
 
@@ -922,6 +948,28 @@ var OISMaxDateRanges = 200;
 
 #pragma mark Literals
 
+- (id)valueOfLiteral:(ODataExpression)literal typedBy:(OISTerm)term ok:(@ref)ok
+{
+    var element = [term kind] == OISTermValue ? [term elementTypeName] : nil,
+        value = [literal value];
+
+    if (!element || OISIsNull(value))
+        return [self valueOfLiteral:literal attribute:[term attribute] || [[term inner] attribute] ok:ok];
+
+    // An element of a collection of values: typed as the collection says.
+    @deref(ok) = YES;
+
+    var typed = [[_mapper values] valueForJSON:value typeName:element];
+
+    if (!OISIsNull(typed))
+        return typed;
+
+    @deref(ok) = NO;
+    [self fail:400 message:[literal description] + @" is not a value of " + element];
+
+    return nil;
+}
+
 - (id)valueOfLiteral:(ODataExpression)literal attribute:(CPAttributeDescription)attribute ok:(@ref)ok
 {
     @deref(ok) = YES;
@@ -964,7 +1012,10 @@ var OISMaxDateRanges = 200;
     if ([t kind] == OISTermLiteral)
     {
         var ok = YES,
-            value = [self valueOfLiteral:[t literal] attribute:[other attribute] || [[other inner] attribute] ok:@ref(ok)];
+            value = [self valueOfLiteral:[t literal] typedBy:other ok:@ref(ok)];
+
+        if (ok && [other number] && value != nil && ![value isKindOfClass:[CPNumber class]])
+            return [self fail:400 message:[[t literal] description] + @" is not a number"];
 
         if (ok && [other computed] && value != nil && [value isKindOfClass:[CPNumber class]])
             value = OISPlainNumber(value);
@@ -1107,6 +1158,14 @@ var OISMaxDateRanges = 200;
         return t;
     }
 
+    if ([collection elementTypeName])
+    {
+        // Of values: counted here.
+        [t setExpression:[CPExpression expressionForFunction:@"count:" arguments:[[self pathExpression:collection]]]];
+
+        return t;
+    }
+
     [t setVariable:[collection variable]];
     [t setKeyPath:[collection keyPath] + @".@count"];
 
@@ -1184,12 +1243,31 @@ var OISMaxDateRanges = 200;
     [t setKeyPath:[base keyPath] ? [base keyPath] + @"." + name : name];
     [t setWireName:[base wireName] ? [base wireName] + @"/" + [e name] : [e name]];
 
-    if (isAttribute)
+    var values = [_mapper values],
+        elements = isAttribute && [values edmTypeOfAttribute:property] == ODataEdmCollection
+            ? OISElementTypeName([values typeNameOfAttribute:property]) : nil;
+
+    if (elements)
+    {
+        // A collection of values (Tags, a Collection(Edm.String)): an array in
+        // a Transformable, which any, all and $count read here, in memory; for
+        // a store that reads inside one, ODataStorePredicate says it again.
+        [t setKind:OISTermCollection];
+        [t setElementTypeName:elements];
+        [t setExpression:[OISValuesExpression valuesOf:[self pathExpression:t] elementType:elements]];
+        _readsValues = YES;
+    }
+    else if (isAttribute)
     {
         [t setKind:OISTermValue];
         [t setAttribute:property];
 
-        if ([property isOptional] || [base keyPath])
+        if ([ODataGeographyPoint isKeptInCompositeAttribute:property] && [values edmTypeOfAttribute:property] == ODataEdmGeographyPoint)
+        {
+            // A point kept as its coordinates: it is there where they are.
+            [t setNullables:[self coordinatesOf:t]];
+        }
+        else if ([property isOptional] || [base keyPath])
             [t setNullables:[[self pathExpression:t]]];
     }
     else
@@ -1208,6 +1286,38 @@ var OISMaxDateRanges = 200;
     }
 
     return t;
+}
+
+// The latitude and the longitude of a point kept in a composite attribute:
+// columns of their own, which every store compares.
+- (CPArray)coordinatesOf:(OISTerm)point
+{
+    var coordinates = [],
+        names = [@"latitude", @"longitude"];
+
+    for (var i = 0; i < 2; i++)
+    {
+        var t = [[OISTerm alloc] init];
+
+        [t setVariable:[point variable]];
+        [t setKeyPath:[point keyPath] + @"." + names[i]];
+        [coordinates addObject:[self pathExpression:t]];
+    }
+
+    return coordinates;
+}
+
+// Such a point compared with null: there is none where a coordinate is
+// missing. (A composite compared whole is no store's to answer.)
+- (CPPredicate)point:(OISTerm)point isNull:(BOOL)isNull
+{
+    var tests = [],
+        coordinates = [self coordinatesOf:point];
+
+    for (var i = 0; i < [coordinates count]; i++)
+        [tests addObject:OISCompare(coordinates[i], isNull ? CPEqualToPredicateOperatorType : CPNotEqualToPredicateOperatorType, OISConstant(nil), 0)];
+
+    return isNull ? [CPCompoundPredicate orPredicateWithSubpredicates:tests] : [CPCompoundPredicate andPredicateWithSubpredicates:tests];
 }
 
 - (OISTerm)arithmetic:(CPString)op left:(ODataExpression)left right:(ODataExpression)right negate:(BOOL)negate
@@ -1245,11 +1355,13 @@ var OISMaxDateRanges = 200;
 
     [plainL setComputed:YES];
     [plainL setAttribute:[l attribute]];
+    [plainL setNumber:[l number]];
 
     var plainR = [[OISTerm alloc] init];
 
     [plainR setComputed:YES];
     [plainR setAttribute:[r attribute]];
+    [plainR setNumber:[r number]];
 
     var le = [self valueExpression:l typedBy:plainR],
         re = [self valueExpression:r typedBy:plainL];
@@ -1264,6 +1376,7 @@ var OISMaxDateRanges = 200;
     [t setAttribute:[l attribute] || [r attribute]];
     [t setGuard:OISAnd([l guard], [r guard])];
     [t setComputed:YES];
+    [t setNumber:[l number] || [r number]];
     [t setNullables:[([l nullables] || []) arrayByAddingObjectsFromArray:[r nullables] || []]];
 
     return t;
@@ -1345,9 +1458,71 @@ var OISMaxDateRanges = 200;
     return t;
 }
 
+// geo.distance(a, b): the great circle between two points, in metres;
+// each a point attribute (an Edm.GeographyPoint) or a literal
+// (geography'SRID=4326;POINT(longitude latitude)'). A number like any
+// other, but measured in memory: only a store that keeps a point as its
+// coordinates can measure it too, as ODataStorePredicate asks it.
+- (OISTerm)distanceTerm:(ODataExpression)e
+{
+    var args = [e arguments] || [];
+
+    if ([e operand] || [e namedArguments] || [args count] != 2)
+        return [self fail:400 message:@"geo.distance takes two points"];
+
+    var points = [],
+        nullables = [],
+        guard = nil;
+
+    for (var i = 0; i < [args count]; i++)
+    {
+        var arg = args[i],
+            p = [self term:arg];
+
+        if (!p)
+            return nil;
+
+        if ([p kind] == OISTermLiteral)
+        {
+            var text = [[p literal] literalType] === @"Edm.GeographyPoint" ? [[p literal] value] : nil,
+                point = text ? [ODataGeographyPoint pointWithWellKnownText:text] : nil;
+
+            if (!point)
+                return [self fail:400 message:[[p literal] description] + @" is not a point: geography'SRID=4326;POINT(longitude latitude)' is"];
+
+            [points addObject:OISConstant(point)];
+            continue;
+        }
+
+        if ([p kind] != OISTermValue || [p expression] || [p caseFunction] || [p stepFunction] || ![p attribute] ||
+            [[_mapper values] edmTypeOfAttribute:[p attribute]] != ODataEdmGeographyPoint)
+            return [self fail:400 message:[arg description] + @" is not a point: geo.distance takes two"];
+
+        [points addObject:[self pathExpression:p]];
+        [nullables addObjectsFromArray:[p nullables] || []];
+        guard = OISAnd(guard, [p guard]);
+    }
+
+    var t = [[OISTerm alloc] init];
+
+    [t setKind:OISTermValue];
+    [t setExpression:[ODataGeoDistanceExpression expressionForDistanceFrom:points[0] to:points[1]]];
+    [t setComputed:YES];
+    [t setNumber:YES];
+    _readsValues = YES;  // measured over objects read
+    [t setGuard:guard];
+    [t setNullables:nullables];
+    [t setWireName:[e description]];
+
+    return t;
+}
+
 - (OISTerm)callTerm:(ODataExpression)e
 {
     var name = [e name];
+
+    if (name === @"geo.distance")
+        return [self distanceTerm:e];
 
     if ([e operand] || [e namedArguments] || name.indexOf(@".") >= 0)
         return [self unsupported:@"The function " + name];
@@ -1613,7 +1788,7 @@ var OISMaxDateRanges = 200;
             if (!t)
                 return nil;
 
-            if ([t kind] == OISTermValue && [t attribute] && [[t attribute] attributeType] == CPBooleanAttributeType)
+            if ([t kind] == OISTermValue && (([t attribute] && [[t attribute] attributeType] == CPBooleanAttributeType) || [t elementTypeName] == @"Edm.Boolean"))
             {
                 var p = OISCompare([self valueExpression:t typedBy:nil], CPEqualToPredicateOperatorType, OISConstant(YES), 0);
 
@@ -1842,6 +2017,11 @@ var OISMaxDateRanges = 200;
 
     if ([l stepFunction] || [r stepFunction])
         return [self unsupported:([l stepFunction] || [r stepFunction]) + @"() but compared with a literal"];
+
+    if (againstNull && [l kind] == OISTermValue && ![l expression] && [l keyPath] &&
+        (type == CPEqualToPredicateOperatorType || type == CPNotEqualToPredicateOperatorType) &&
+        [ODataGeographyPoint isKeptInCompositeAttribute:[l attribute]])
+        return [self guarded:[self point:l isNull:type == CPEqualToPredicateOperatorType] terms:[l] whenNull:whenNull];
 
     var comparison = [self comparison:type left:l right:r];
 
@@ -2746,7 +2926,7 @@ var OISMaxDateRanges = 200;
             continue;
 
         var ok = YES,
-            typed = [self valueOfLiteral:value attribute:[l attribute] ok:@ref(ok)];
+            typed = [self valueOfLiteral:value typedBy:l ok:@ref(ok)];
 
         if (!ok)
             return nil;
@@ -2888,6 +3068,14 @@ var OISMaxDateRanges = 200;
     [element setKind:OISTermEntity];
     [element setVariable:@"v" + _variables++];
     [element setEntity:[collection entity]];
+
+    if ([collection elementTypeName])
+    {
+        // A value, which may be null.
+        [element setKind:OISTermValue];
+        [element setElementTypeName:[collection elementTypeName]];
+        [element setNullables:[[self pathExpression:element]]];
+    }
 
     return element;
 }
@@ -3162,7 +3350,16 @@ var OISSimplified = function(/* CPPredicate */ p)
 // A boolean expression over the entity's properties: eq ne gt ge lt le in,
 // and or not, add sub mul div mod, contains startswith endswith, tolower
 // toupper length now, any and all over to-many relationships, $count of a
-// to-many relationship, parameter aliases; type casts (NS.Manager/Budget,
+// to-many relationship, parameter aliases; any and all over an attribute's
+// collection of values (Tags/any(t:t eq 'x'), of a Transformable attribute
+// holding an array, its OData.type a Collection(...)) and its $count, the
+// literals typed by the collection's element type: a predicate for memory
+// (-expressionIsForMemory:...), which ODataStorePredicate puts in the form
+// a store that reads inside such an array takes; geo.distance between
+// point attributes (Edm.GeographyPoint) and point literals, in metres, as
+// an ODataGeoDistanceExpression: a value for memory, which
+// ODataStorePredicate likewise puts in a store's form; type casts
+// (NS.Manager/Budget,
 // Boss/NS.Manager, Staff/NS.Manager/$count, cast(Boss,NS.Manager)) and
 // isof(NS.Manager), isof(Boss,NS.Manager); year, date, floor, ceiling and
 // round compared with a literal, as a range of their argument (year(d) eq
@@ -3246,6 +3443,25 @@ var OISSimplified = function(/* CPPredicate */ p)
     [build predicate:expression];
 
     return [[build wanted] allValues];
+}
+
+// Whether what an expression stands for (a $filter's predicate, an
+// $orderby item's value) is, as built, for memory, over objects read:
+// it reads the elements of a collection of values (any, all or $count of
+// an attribute holding an array), or measures a distance (geo.distance). A
+// store that keeps these where it can ask them takes what
+// ODataStorePredicate makes of it; any other has none of it. One that
+// cannot be built at all is NO: building it says why.
+- (BOOL)expressionIsForMemory:(ODataExpression)expression entity:(CPEntityDescription)entity
+                      aliases:(CPDictionary)aliases computed:(CPDictionary)computed
+{
+    var build = [self buildForEntity:entity aliases:aliases];
+
+    [build setWanted:[CPMutableDictionary dictionary]];  // a date's span is not read to know
+    [build setComputed:computed || @{}];
+    [build predicate:expression];  // a value's too: what is no condition is read as a term
+
+    return [build readsValues];
 }
 
 // $compute (Part 2 section 5.1.3): its names stand for their expressions,
@@ -3362,6 +3578,14 @@ var OISSimplified = function(/* CPPredicate */ p)
     {
         var item = items[i],
             t = [build term:[item expression]];
+
+        if (t && [t kind] == OISTermValue && ![t expression] && [t keyPath] && [t attribute] &&
+            [[_mapper values] edmTypeOfAttribute:[t attribute]] == ODataEdmGeographyPoint)
+        {
+            // Points have no order: by how far one is from another, they do.
+            [build fail:400 message:[[item expression] description] + @" is a point, with no order: geo.distance(" + [[item expression] description] + @", a point) has one"];
+            t = nil;
+        }
 
         if (t && ([t kind] != OISTermValue || [t expression] || [t caseFunction] || [t variable] || ![t keyPath] || [t guard]))
         {
