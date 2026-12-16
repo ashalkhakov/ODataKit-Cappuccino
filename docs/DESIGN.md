@@ -68,6 +68,18 @@ object is for, and what is not here yet.
   `CPURLConnection` does for its own. It also leaves out the headers a
   browser keeps to itself (`User-Agent`), which Chromium refuses with an
   error in the console instead of an exception.
+- **Signing in is the browser's way.** ODataKit's `ODataSignIn` signs in
+  to OpenID Connect by the device flow, for apps with no browser of their
+  own. A page is in a browser, and signs in by the authorization code
+  flow with PKCE: `-begin` sends the page to the identity provider, which
+  sends it back to `-redirectURL` with a code, and the page, loaded
+  again, hands its address to `-finishWithURL:`, which exchanges the code
+  for the tokens. What the exchange needs (the verifier, the state, the
+  token endpoint) is kept with the tokens while the page is away. Nothing
+  waits for a refresh: the provider answers with the token it has, and
+  refreshes it a minute before it runs out and after the service refuses
+  it. Tokens are kept in `localStorage` (`ODataSecretStore`), or any
+  object answering `ODataSecretStoring`.
 - **XML is read here.** Cappuccino has no XML parser and the tests run
   under Node, which has no DOMParser: `OISXML.j` has a small reader, and
   an `OISXMLParser` with NSXMLParser's delegate methods.
@@ -85,6 +97,7 @@ object is for, and what is not here yet.
 | `ODataExchange` | information holder | One request and what came of it; tells its target once. | transport, client |
 | `ODataXHRTransport` | interfacer | Starts an exchange over XMLHttpRequest and finishes it. Knows which headers a browser keeps to itself, and leaves them out there. Turns the run loop after an answer. Anything answering `-startExchange:` is a transport. | `ODataExchange` |
 | `ODataConfiguration` | information holder | The service root, credentials, versions and options; signs a request. | client, schema's authorizations |
+| `ODataSignIn` | service provider | Knows what the service asks to be signed in with (from `$metadata`'s Authorization vocabulary), the issuer, and the tokens or the user and password it keeps. Decides whether an address the page came back with is its own (the state), and when the access token is refreshed. Sends the page to the identity provider, exchanges the code it comes back with for the tokens, refreshes them, and answers a configuration's requests for credentials. `ODataSecretStore` (an interfacer) keeps them in `localStorage`. | configuration, schema, transport, its delegate, a secret store |
 | `ODataSchema` and its types | information holder | What `$metadata` declares: types, sets, keys, navigation, annotations, capabilities, authorizations. | `OISXMLParser` |
 | `ODataPropertyMapper` | service provider | Decides the wire name of an entity, attribute or relationship, an entity's key and set, and whether the model matches the schema. | model, schema, value coder |
 | `ODataValueCoder` | service provider | Turns a Core Data value into its JSON and its URL literal, and back, by Edm type. | schema |
@@ -124,6 +137,8 @@ kept as `later_test…`.
   service answers a request from a store it reads at once, and here
   nothing waits; and a page is a client. What of that side is pure is
   here: `ODataPredicateBuilder`, with the parsers it reads from.
+- Of ODataSync, only `ODataSignIn`: the sync engine, its peers and their
+  trust are not here.
 - A page on another origin than its service: the service has to answer
   the browser's preflights, and `ois-serve` answers OPTIONS with 405
   unless it is given a CORS stage. `Examples/Catalog` runs in a browser on
@@ -189,6 +204,20 @@ kept as `later_test…`.
   ODataKit's refuses.
 - A generated model's entities are of `CPManagedObject`, and the model is
   not written to a package.
+- `ODataSignIn` signs in by the authorization code flow with PKCE, not by
+  the device flow: `-signIn:showCode:page:completePage:` is not here, and
+  `-finishWithURL:`, `-redirectURL` and `-openPage:` are the port's. Its
+  `-accessTokenForAuthorization:refresh:` answers with the token it has
+  and refreshes it meanwhile, where ODataKit's waits for the fresh one; a
+  refresh token the provider refuses is told to the delegate as a
+  failure. Its SHA-256 (for the PKCE challenge) is written out, the
+  browser's being asynchronous. What it asks the identity provider is
+  asked without the headers `CPURLRequest` gives every request
+  (`If-Modified-Since`, `X-Requested-With`, `Cache-Control`): the provider
+  is on another origin, and its CORS does not allow them. Its delegate is told at once, there being
+  one thread. Its tests are ODataKit's `ODataSignInTests`, with the device
+  flow's turned into the authorization code flow's, and the sync signed
+  in with the tokens turned into a configuration's request.
 - `ODataXMLTest.j` holds OISXML to what NSXML read (a fixture,
   `Scripts/nsxml-trees.m`), not to NSXML itself.
 

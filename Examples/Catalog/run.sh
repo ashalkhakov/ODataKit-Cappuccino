@@ -7,6 +7,10 @@
 # Ctrl-C stops both.
 #   Examples/Catalog/run.sh
 #   PORT=8660 SERVICE_PORT=8661 OIS_SERVE=/path/to/ois-serve Examples/Catalog/run.sh
+# OIDC_ISSUER names an OpenID Connect issuer (oidc/README.md): the service
+# then wants a token of it for everything but $metadata, and the page signs
+# in there first.
+#   OIDC_ISSUER=http://192.168.1.50:8080/realms/odata Examples/Catalog/run.sh
 here=$(cd "$(dirname "$0")" && pwd)
 port=${PORT:-8660}
 service_port=${SERVICE_PORT:-8661}
@@ -25,9 +29,12 @@ stop()
 }
 trap 'stop 0' INT TERM
 
+set --
+[ -n "$OIDC_ISSUER" ] && set -- -JWTIssuer "$OIDC_ISSUER" -JWTAudience odata -AllowAnonymousMetadata YES
+
 # The links the service writes go through the page's server: -ServiceRoot.
 "$ois_serve" -Model "$here/Resources/Catalog.momd" -StoreType InMemory -Port "$service_port" \
-    -ServiceRoot "http://127.0.0.1:$port/odata/" &
+    -ServiceRoot "http://127.0.0.1:$port/odata/" "$@" &
 service=$!
 
 tries=0

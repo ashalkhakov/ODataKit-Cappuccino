@@ -12,5 +12,7 @@
 	<string>A sample of ODataKit for Cappuccino. Copyright (C) 2026 OIS contributors. LGPL-2.1-or-later.</string>
 	<key>CTServiceRoot</key>
 	<string>odata/</string>
+	<key>CTSignInClientID</key>
+	<string>catalog</string>
 </dict>
 </plist>

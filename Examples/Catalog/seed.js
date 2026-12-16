@@ -7,9 +7,27 @@
  * as any client would send them.  A store with a category is left alone.
  *
  *   node seed.js [service root, http://127.0.0.1:8661/odata/]
+ *
+ * A service that wants someone signed in (run.sh's OIDC_ISSUER) is sent a
+ * token of SEED_USER's (default alice, password SEED_PASSWORD, default
+ * alice), from the issuer's client catalog-seed (oidc/odata-realm.json).
  */
 
 const root = process.argv[2] || "http://127.0.0.1:8661/odata/";
+const headers = {};
+
+async function signIn(issuer)
+{
+    const form = new URLSearchParams({ grant_type: "password", client_id: "catalog-seed",
+                                       username: process.env.SEED_USER || "alice", password: process.env.SEED_PASSWORD || "alice" });
+    const response = await fetch(issuer.replace(/\/$/, "") + "/protocol/openid-connect/token", { method: "POST", body: form });
+    const tokens = await response.json();
+
+    if (!tokens.access_token)
+        throw new Error("no token from " + issuer + ": " + JSON.stringify(tokens));
+
+    headers["Authorization"] = "Bearer " + tokens.access_token;
+}
 
 const catalog = {
     "Beverages": [["Chai", "18", false], ["Chang", "19", false], ["Guaraná Fantástica", "4.5", true], ["Steeleye Stout", "18", false]],
@@ -20,7 +38,7 @@ const catalog = {
 
 async function post(set, body)
 {
-    const response = await fetch(root + set, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const response = await fetch(root + set, { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
     if (!response.ok)
         throw new Error("POST " + set + ": " + response.status + " " + await response.text());
@@ -30,7 +48,10 @@ async function post(set, body)
 
 async function main()
 {
-    const there = await (await fetch(root + "Categories?$top=1")).json();
+    if (process.env.OIDC_ISSUER)
+        await signIn(process.env.OIDC_ISSUER);
+
+    const there = await (await fetch(root + "Categories?$top=1", { headers })).json();
 
     if (there.value.length > 0)
     {
