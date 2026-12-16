@@ -10,6 +10,7 @@ and what is translated; keep it current.
 
 - A file here is the translation of the file of the same name in
   `../ODataKit/Source/ODataKit` or `../ODataKit/Source/ODataIncrementalStore`
+  (and `ODataSignIn.j`, of `../ODataKit/Source/ODataSync`)
   (`.j` for `.m`; the header's comments go with the methods). ODataKit's
   class, method and constant names are kept; Foundation's and Core Data's
   are Cappuccino's (`CP` for `NS`). Keep classes, methods and their order

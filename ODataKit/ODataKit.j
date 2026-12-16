@@ -31,3 +31,4 @@
 @import "ODataIncrementalStore.j"
 @import "ODataStreamTransfer.j"
 @import "ODataOperationCall.j"
+@import "ODataSignIn.j"

@@ -45,6 +45,29 @@ var description = [CPPersistentStoreDescription persistentStoreDescriptionWithUR
 }];
 ```
 
+A service that asks to be signed in with OpenID Connect (its
+`$metadata`'s Authorization vocabulary says so) is signed in to with an
+`ODataSignIn`: it sends the page to the identity provider, and takes the
+code the provider sends the page back with. The provider's client is a
+public one with the standard flow and PKCE (S256), the page among its
+redirect URIs and its origin among its web origins.
+
+```objj
+var signIn = [[ODataSignIn alloc] initWithServiceRoot:serviceRoot
+                                              secrets:[[ODataSecretStore alloc] initWithServiceName:@"Catalog"]];
+
+[signIn setClientID:@"catalog"];
+[signIn setDelegate:self];      // -signInDidFinish:, -signIn:didFail:
+
+// As the page loads: is it back from the provider?
+if ([signIn finishWithURL:[CPURL URLWithString:window.location.href]])
+    window.history.replaceState(nil, "", window.location.pathname);
+else if (![signIn isSignedIn])
+    [signIn begin];             // to the provider, and back
+
+[description setOption:signIn forKey:ODataIncrementalStoreCredentialProviderOption];
+```
+
 The model says how it maps to the service in its `userInfo` (`OData.entitySet`,
 `OData.key`, `OData.name`, …), as ODataKit's does; `Tests/Fixtures/Catalog.momd`
 is ODataKit's Catalog example compiled with FreeCoreData's `momc`.
@@ -98,7 +121,9 @@ dynamic properties, transfers streams and media entities
 (`ODataStreamTransfer`), and reads what changed at the service (delta
 links); it does batch updates and deletes (`-executeRequest:completionHandler:`), and keeps Core Data's persistent history of its saves and of
 the service's changes. A service's functions and actions are called from
-the store's context (`ODataOperationCall`). Not yet: serving requests,
+the store's context (`ODataOperationCall`). A page signs in to a
+service as its `$metadata` says (`ODataSignIn`: OpenID Connect by the
+authorization code flow with PKCE, or a user and password). Not yet: serving requests,
 tracing.
 
 ## Licence
