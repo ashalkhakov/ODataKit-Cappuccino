@@ -2844,9 +2844,11 @@ function OISSetKeyPath(row, keyPath, value)
             return handler(violation);
     }
 
-    for (index = 0; index < updated.length; index++)
-        if (![self checkCapabilitiesOf:updated[index] change:@"Update" error:@ref(error)])
-            return handler(error);
+    /* UpdateRestrictions are heeded below, for an object with something to
+       send: one changed only as the inverse of a relationship written from
+       its other side (a Language whose texts grew) sends nothing, and its
+       set may well be read only. */
+    var updatedByTheContext = updated.length;
 
     for (index = 0; index < deleted.length; index++)
         if (![self checkCapabilitiesOf:deleted[index] change:@"Delete" error:@ref(error)])
@@ -2908,6 +2910,11 @@ function OISSetKeyPath(row, keyPath, value)
     for (index = 0; index < updated.length; index++)
     {
         var write = [self writeForObject:updated[index] mode:OISWriteUpdate posted:posted];
+
+        /* Not what a failed save posted: that is still its insert. */
+        if (index < updatedByTheContext && ([write hasBody] || [[write references] count]) &&
+            ![self checkCapabilitiesOf:updated[index] change:@"Update" error:@ref(error)])
+            return handler(error);
 
         if ([[write references] count])
             referenced.push(updated[index]);

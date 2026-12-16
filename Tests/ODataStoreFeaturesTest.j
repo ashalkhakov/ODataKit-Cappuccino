@@ -103,8 +103,9 @@ var OISShopModel = function()
 };
 
 // The shop's $metadata: `version` is its Edmx Version, `apply` what the
-// Products set's Aggregation.ApplySupported is ("" for none).
-var OISShopCSDL = function(/* CPString */ version, /* CPString */ apply)
+// Products set's Aggregation.ApplySupported is ("" for none), `categories`
+// what else the Categories set is annotated with (none when omitted).
+var OISShopCSDL = function(/* CPString */ version, /* CPString */ apply, /* CPString */ categories)
 {
     return @"<?xml version=\"1.0\"?>" +
     @"<edmx:Edmx xmlns:edmx=\"http://docs.oasis-open.org/odata/ns/edmx\" Version=\"" + version + @"\">" +
@@ -124,7 +125,8 @@ var OISShopCSDL = function(/* CPString */ version, /* CPString */ apply)
     @"<Property Name=\"ID\" Type=\"Edm.Int32\" Nullable=\"false\"/><Property Name=\"Amount\" Type=\"Edm.Double\"/>" +
     @"<Property Name=\"Note\" Type=\"Edm.String\"/></EntityType>" +
     @"<EntityContainer Name=\"Container\">" +
-    @"<EntitySet Name=\"Categories\" EntityType=\"Self.Category\"><NavigationPropertyBinding Path=\"Products\" Target=\"Products\"/></EntitySet>" +
+    @"<EntitySet Name=\"Categories\" EntityType=\"Self.Category\"><NavigationPropertyBinding Path=\"Products\" Target=\"Products\"/>" +
+    (categories || @"") + @"</EntitySet>" +
     @"<EntitySet Name=\"Products\" EntityType=\"Self.Product\"><NavigationPropertyBinding Path=\"Category\" Target=\"Categories\"/>" + apply +
     @"<Annotation Term=\"Capabilities.UpdateRestrictions\"><Record><PropertyValue Property=\"FilterSegmentSupported\" Bool=\"true\"/></Record></Annotation>" +
     @"<Annotation Term=\"Capabilities.DeleteRestrictions\"><Record><PropertyValue Property=\"FilterSegmentSupported\" Bool=\"true\"/></Record></Annotation>" +
@@ -171,11 +173,16 @@ var OISShopContext = @"https://shop.test/odata/$metadata#";
 
 - (void)openVersion:(CPString)version apply:(CPString)apply
 {
+    [self openVersion:version apply:apply categories:nil];
+}
+
+- (void)openVersion:(CPString)version apply:(CPString)apply categories:(CPString)categories
+{
     [ODataIncrementalStore registerStore];
 
     _transport = [[OISScriptedTransport alloc] initWithServiceRoot:OISShopRoot()];
     [_transport on:@"metadata" request:{ "method": "GET", "path": "$metadata" }
-          response:{ "status": 200, "headers": { "Content-Type": "application/xml" }, "bodyXML": OISShopCSDL(version, apply) }];
+          response:{ "status": 200, "headers": { "Content-Type": "application/xml" }, "bodyXML": OISShopCSDL(version, apply, categories) }];
 
     var psc = [[CPPersistentStoreCoordinator alloc] initWithManagedObjectModel:OISShopModel()],
         description = [CPPersistentStoreDescription persistentStoreDescriptionWithURL:OISShopRoot()],
@@ -437,6 +444,48 @@ var OISShopContext = @"https://shop.test/odata/$metadata#";
     [tea setValue:@"green tea" forKey:@"note"];
     [self save];
     [self assertHit:@"entry-patch"];
+}
+
+// A category the service does not update still takes new products: the
+// product's POST binds it, and the category, changed only as the inverse,
+// has nothing to send. Renamed, it is refused.
+- (void)testAnObjectChangedOnlyAsAnInverseIsNotUpdated
+{
+    [self openVersion:@"4.01" apply:OISShopApplyAll categories:
+        @"<Annotation Term=\"Capabilities.UpdateRestrictions\"><Record><PropertyValue Property=\"Updatable\" Bool=\"false\"/></Record></Annotation>"];
+    [self get:@"categories" path:@"Categories" query:{ "$select": "ID,Name" } body:{
+        "@odata.context": OISShopContext + "Categories", "value": [{ "ID": 1, "Name": "Beverages" }] }];
+
+    var beverages = [[self found:[CPFetchRequest fetchRequestWithEntityName:@"Category"]] firstObject],
+        tea = [CPEntityDescription insertNewObjectForEntityForName:@"Product" inManagedObjectContext:_context];
+
+    [tea setValue:@"Tea" forKey:@"name"];
+    [tea setValue:beverages forKey:@"category"];
+    [self assertTrue:[[_context updatedObjects] containsObject:beverages] message:@"changed as the inverse"];
+    [_transport on:@"tea-post" request:{ "method": "POST", "path": "Products", "body": { "Name": "Tea", "Category@odata.bind": "Categories(1)" } }
+          response:{ "status": 201, "body": { "@odata.context": OISShopContext + "Products/$entity", "ID": 9, "Name": "Tea" } }];
+    // Core Data reads the new product's category, which the row left out.
+    [self get:@"tea-category" path:@"Products(9)/Category" query:{ "$select": "ID,Name" }
+         body:{ "@odata.context": OISShopContext + "Categories/$entity", "ID": 1, "Name": "Beverages" }];
+
+    var before = [[_transport requests] count];
+
+    [self save];
+    [self assertHit:@"tea-post"];
+
+    var sent = [self methodsSince:before];
+
+    [self assert:@"POST https://shop.test/odata/Products" equals:sent[0]];
+    [self assertTrue:sent.join(" ").indexOf(@"Categories(1)") === -1 message:@"the category is not written: " + sent.join(" | ")];
+
+    [beverages setValue:@"Drinks" forKey:@"name"];
+    before = [[_transport requests] count];
+
+    var error = [self trySave];
+
+    [self assert:ODataIncrementalStoreErrorNotAllowedByService equals:[error code] message:[error description]];
+    [self assert:[] equals:[self methodsSince:before] message:@"not asked"];
+    [_context rollback];
 }
 
 /* --- grouping and aggregating ----------------------------------------- */
