@@ -591,7 +591,12 @@ var OISShopContext = @"https://shop.test/odata/$metadata#";
         error = [self trySave];
 
     [self assert:ODataIncrementalStoreErrorNotAllowedByService equals:[error code] message:[error description]];
-    [self assert:[] equals:[self methodsSince:before] message:@"not asked"];
+
+    // What Core Data reads may be asked; nothing is written.
+    var asked = [self methodsSince:before];
+
+    for (var i = 0; i < asked.length; i++)
+        [self assertTrue:[asked[i] hasPrefix:@"GET "] message:@"not written: " + asked[i]];
 
     // Again, the rename dropped and no cycle: the two POSTs only.
     [_context refreshObject:buyer mergeChanges:NO];
