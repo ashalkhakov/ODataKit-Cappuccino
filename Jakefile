@@ -34,7 +34,7 @@ framework (productName, function(frameworkTask)
 
     frameworkTask.setProductName(productName);
     frameworkTask.setIdentifier("org.ois.ODataKit");
-    frameworkTask.setVersion("0.2.2");
+    frameworkTask.setVersion("0.2.3");
     frameworkTask.setSummary("ODataKit for Cappuccino: Core Data over an OData v4 service");
 
     frameworkTask.setSources(new FileList("ODataKit/*.j"));
