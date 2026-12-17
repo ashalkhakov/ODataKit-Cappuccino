@@ -1,6 +1,6 @@
 {
     "name": "odatakit-cappuccino",
-    "version": "0.2.2",
+    "version": "0.2.3",
     "private": true,
     "description": "ODataKit's client for Cappuccino: Core Data over an OData v4 service",
     "license": "LGPL-2.1-or-later",
