@@ -212,6 +212,65 @@ var OISCyclesCSDL = function()
     @"</EntitySet></EntityContainer></Schema></edmx:DataServices></edmx:Edmx>";
 };
 
+// Orders, their quotes, and a quote's price currency: an entity whose
+// only attribute is its key (issue #13).
+var OISQuotesModel = function()
+{
+    var order = OISShopEntity(@"Order"),
+        quote = OISShopEntity(@"Quote"),
+        currency = OISShopEntity(@"Currency");
+
+    var relationship = function(/* CPString */ name, /* CPEntityDescription */ destination, /* int */ maxCount)
+    {
+        var r = [[CPRelationshipDescription alloc] init];
+
+        [r setName:name];
+        [r setDestinationEntity:destination];
+        [r setMinCount:0];
+        [r setMaxCount:maxCount];
+        [r setOptional:YES];
+
+        return r;
+    };
+
+    var quotes = relationship(@"quotes", quote, 0),
+        orderOf = relationship(@"order", order, 1),
+        priceCurrency = relationship(@"priceCurrency", currency, 1);
+
+    [quotes setInverseRelationship:orderOf];
+    [orderOf setInverseRelationship:quotes];
+    [order setProperties:[OISShopAttribute(@"id", CPInteger32AttributeType), quotes]];
+    [quote setProperties:[OISShopAttribute(@"id", CPInteger32AttributeType), OISShopAttribute(@"amount", CPDoubleAttributeType), orderOf, priceCurrency]];
+    [currency setProperties:[OISShopAttribute(@"code", CPStringAttributeType)]];
+    [currency setUserInfo:@{ @"OData.entitySet": @"Currencies" }];
+
+    var model = [[CPManagedObjectModel alloc] init];
+
+    [model setEntities:[order, quote, currency]];
+
+    return model;
+};
+
+var OISQuotesCSDL = function()
+{
+    return @"<?xml version=\"1.0\"?>" +
+    @"<edmx:Edmx xmlns:edmx=\"http://docs.oasis-open.org/odata/ns/edmx\" Version=\"4.01\">" +
+    @"<edmx:DataServices><Schema xmlns=\"http://docs.oasis-open.org/odata/ns/edm\" Namespace=\"Shop\" Alias=\"Self\">" +
+    @"<EntityType Name=\"Order\"><Key><PropertyRef Name=\"ID\"/></Key><Property Name=\"ID\" Type=\"Edm.Int32\" Nullable=\"false\"/>" +
+    @"<NavigationProperty Name=\"Quotes\" Type=\"Collection(Self.Quote)\" Partner=\"Order\"/></EntityType>" +
+    @"<EntityType Name=\"Quote\"><Key><PropertyRef Name=\"ID\"/></Key><Property Name=\"ID\" Type=\"Edm.Int32\" Nullable=\"false\"/>" +
+    @"<Property Name=\"Amount\" Type=\"Edm.Double\"/>" +
+    @"<NavigationProperty Name=\"Order\" Type=\"Self.Order\" Partner=\"Quotes\"/>" +
+    @"<NavigationProperty Name=\"PriceCurrency\" Type=\"Self.Currency\"/></EntityType>" +
+    @"<EntityType Name=\"Currency\"><Key><PropertyRef Name=\"Code\"/></Key><Property Name=\"Code\" Type=\"Edm.String\" Nullable=\"false\"/></EntityType>" +
+    @"<EntityContainer Name=\"Container\">" +
+    @"<EntitySet Name=\"Orders\" EntityType=\"Self.Order\"><NavigationPropertyBinding Path=\"Quotes\" Target=\"Quotes\"/></EntitySet>" +
+    @"<EntitySet Name=\"Quotes\" EntityType=\"Self.Quote\"><NavigationPropertyBinding Path=\"Order\" Target=\"Orders\"/>" +
+    @"<NavigationPropertyBinding Path=\"PriceCurrency\" Target=\"Currencies\"/></EntitySet>" +
+    @"<EntitySet Name=\"Currencies\" EntityType=\"Self.Currency\"/>" +
+    @"</EntityContainer></Schema></edmx:DataServices></edmx:Edmx>";
+};
+
 var OISShopApplyAll = @"<Annotation Term=\"Aggregation.ApplySupported\"><Record/></Annotation>",
     OISShopApplySome = @"<Annotation Term=\"Aggregation.ApplySupported\"><Record><PropertyValue Property=\"Transformations\">" +
                        @"<Collection><String>filter</String><String>groupby</String><String>aggregate</String></Collection></PropertyValue></Record></Annotation>";
@@ -559,6 +618,41 @@ var OISShopContext = @"https://shop.test/odata/$metadata#";
         [self assertTrue:[asked[i] hasPrefix:@"GET "] message:@"not written: " + asked[i]];
 
     [_context rollback];
+}
+
+// An entity whose only attribute is its key (a currency known by its
+// code), expanded under a prefetched to-many, comes with its value: its
+// key-only row is its whole row, and is cached. Not asked for again, one
+// request each (issue #13), whether prefetched itself or only named by
+// its quote's row.
+- (void)testAnEntityWhoseOnlyAttributeIsItsKeyIsCachedFromItsExpansion
+{
+    var paths = [[@"quotes"], [@"quotes", @"quotes.priceCurrency"]];
+
+    for (var p = 0; p < paths.length; p++)
+    {
+        [self openModel:OISQuotesModel() CSDL:OISQuotesCSDL()];
+
+        var row = { "@odata.context": OISShopContext + "Orders", "value": [{ "ID": 1,
+                    "Quotes": [{ "ID": 7, "Amount": 100, "Order": { "ID": 1 }, "PriceCurrency": { "Code": "KZT" } }] }] },
+            expand = paths[p].length > 1 ? "Quotes($select=Amount,ID;$expand=PriceCurrency($select=Code),Order($select=ID))"
+                                         : "Quotes($select=Amount,ID;$expand=Order($select=ID),PriceCurrency($select=Code))";
+
+        [self get:@"orders" path:@"Orders" query:{ "$select": "ID", "$expand": expand } body:row];
+
+        var fetch = [CPFetchRequest fetchRequestWithEntityName:@"Order"];
+
+        [fetch setRelationshipKeyPathsForPrefetching:paths[p]];
+
+        var orders = [self found:fetch],
+            before = [[_transport requests] count],
+            quote = [[[orders firstObject] valueForKey:@"quotes"] anyObject],
+            currency = [quote valueForKey:@"priceCurrency"];
+
+        [self assert:@"KZT" equals:[currency valueForKey:@"code"] message:paths[p] + @": the code, at once"];
+        [_transport deliver];
+        [self assert:[] equals:[self methodsSince:before] message:paths[p] + @": not asked again"];
+    }
 }
 
 // A save refused once its new objects' links were set aside to follow

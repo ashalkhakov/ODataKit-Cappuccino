@@ -5029,22 +5029,33 @@ function OISSetKeyPath(row, keyPath, value)
 
 /* Whether an inline entity carries more than its key. A key-only one
    ($select=Key) names the entity; caching it would replace a good row
-   with an empty one. */
+   with an empty one. An entity whose only attributes are its key has no
+   more to carry: its key is the whole row, and is cached (a currency
+   known by its code, expanded two levels down, would else be asked for
+   again, one request each). */
 - (BOOL)payloadIsWhole:(JSObject)payload entity:(CPEntityDescription)entity
 {
     var keyAttributes = [_mapper keyAttributesForEntity:entity],
         keys = {},
         attributes = [[entity attributesByName] allValues],
+        others = 0,
         index;
 
     for (index = 0; index < [keyAttributes count]; index++)
         keys[[keyAttributes[index] name]] = true;
 
     for (index = 0; index < attributes.length; index++)
-        if (!keys[[attributes[index] name]] && payload[[_mapper propertyForAttribute:attributes[index]]] !== undefined)
-            return YES;
+    {
+        if (keys[[attributes[index] name]])
+            continue;
 
-    return NO;
+        others++;
+
+        if (payload[[_mapper propertyForAttribute:attributes[index]]] !== undefined)
+            return YES;
+    }
+
+    return others === 0;
 }
 
 /* --- streams ---------------------------------------------------------- */
