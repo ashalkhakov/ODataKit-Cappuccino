@@ -69,6 +69,15 @@ else if (![signIn isSignedIn])
 [description setOption:signIn forKey:ODataIncrementalStoreCredentialProviderOption];
 ```
 
+What sends its own requests through a transport (ORMKit for Cappuccino's
+`ORMFormService`) signs them with an `ODataSignedTransport`: each request
+carries the sign-in's token, and one refused (401) is sent once more with a
+fresh one.
+
+```objj
+var transport = [[ODataSignedTransport alloc] initWithServiceRoot:serviceRoot signIn:signIn];
+```
+
 The model says how it maps to the service in its `userInfo` (`OData.entitySet`,
 `OData.key`, `OData.name`, …), as ODataKit's does; `Tests/Fixtures/Catalog.momd`
 is ODataKit's Catalog example compiled with FreeCoreData's `momc`.

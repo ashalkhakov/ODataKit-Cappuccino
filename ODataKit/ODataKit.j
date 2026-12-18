@@ -32,3 +32,4 @@
 @import "ODataStreamTransfer.j"
 @import "ODataOperationCall.j"
 @import "ODataSignIn.j"
+@import "ODataSignedTransport.j"
