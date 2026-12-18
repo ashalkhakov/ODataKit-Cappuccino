@@ -98,6 +98,7 @@ object is for, and what is not here yet.
 | `ODataXHRTransport` | interfacer | Starts an exchange over XMLHttpRequest and finishes it. Knows which headers a browser keeps to itself, and leaves them out there. Turns the run loop after an answer. Anything answering `-startExchange:` is a transport. | `ODataExchange` |
 | `ODataConfiguration` | information holder | The service root, credentials, versions and options; signs a request. | client, schema's authorizations |
 | `ODataSignIn` | service provider | Knows what the service asks to be signed in with (from `$metadata`'s Authorization vocabulary), the issuer, and the tokens or the user and password it keeps. Decides whether an address the page came back with is its own (the state), and when the access token is refreshed. Sends the page to the identity provider, exchanges the code it comes back with for the tokens, refreshes them, and answers a configuration's requests for credentials. `ODataSecretStore` (an interfacer) keeps them in `localStorage`. | configuration, schema, transport, its delegate, a secret store |
+| `ODataSignedTransport` | interfacer | Signs each request it is given with a configuration's credentials, as the client signs its own, and sends it on another transport. Decides whether a refusal (401) is sent once more with a fresh token. Hands every other answer back as it came. For what sends its own requests (ORMKit's `ORMFormService`). | configuration, the transport it sends on |
 | `ODataSchema` and its types | information holder | What `$metadata` declares: types, sets, keys, navigation, annotations, capabilities, authorizations. | `OISXMLParser` |
 | `ODataPropertyMapper` | service provider | Decides the wire name of an entity, attribute or relationship, an entity's key and set, and whether the model matches the schema. | model, schema, value coder |
 | `ODataValueCoder` | service provider | Turns a Core Data value into its JSON and its URL literal, and back, by Edm type. | schema |
@@ -224,6 +225,12 @@ kept as `later_test…`.
   one thread. Its tests are ODataKit's `ODataSignInTests`, with the device
   flow's turned into the authorization code flow's, and the sync signed
   in with the tokens turned into a configuration's request.
+- `ODataSignedTransport` is the port's: a transport that signs each
+  request with a configuration's credentials and sends a refused one once
+  more with a fresh token, as the client does for its own requests. It is
+  for what sends its own requests through a transport, as ORMKit for
+  Cappuccino's `ORMFormService` does; ODataKit's apps have no such sender.
+  Its tests are the port's (`Tests/ODataSignedTransportTest.j`).
 - `ODataXMLTest.j` holds OISXML to what NSXML read (a fixture,
   `Scripts/nsxml-trees.m`), not to NSXML itself.
 
